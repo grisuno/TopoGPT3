@@ -64,6 +64,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .losses import chunked_head_ce
 from .model import (
     BPETokenizer,
     QuaternionSpectralLayer,
@@ -166,6 +167,9 @@ class TopoGPT3Config:
     # --- Limites de seguridad ---
     MAX_TRAIN_BATCHES_PER_EPOCH: int = 0   # 0 = sin limite
     MAX_EVAL_BATCHES: int = 200            # cap a evaluacion para no saturar
+
+    # --- Long context ---
+    CE_CHUNK: int = 0   # >0: head + CE por trozos de N posiciones (sin logits [B,L,V]); 0 = legacy
 
     def build_topogpt2_config(self, max_seq_len: int,
                               attn_window: Optional[int] = None) -> TopoGPT2Config:
@@ -1291,20 +1295,14 @@ class TopoGPT3Trainer:
                     dtype=self.amp_dtype,
                     enabled=self.config.USE_AMP,
                 ):
-                    logits, recon_loss, _ = self.model(bx)
-                    lm_loss = F.cross_entropy(
-                        logits.view(-1, self.base_cfg.VOCAB_SIZE),
-                        by.view(-1),
-                    )
+                    lm_loss, recon_loss, n_correct, n_tok = self._lm_loss(bx, by)
                     loss = (lm_loss + self.base_cfg.AE_RECON_WEIGHT * recon_loss
                             ) / self.config.GRAD_ACCUM_STEPS
 
                 self.scaler.scale(loss).backward()
                 running_loss += float(lm_loss.item())
-                with torch.no_grad():
-                    preds = logits.argmax(dim=-1)
-                    running_correct += int((preds == by).sum().item())
-                    running_total += int(by.numel())
+                running_correct += int(n_correct)
+                running_total += n_tok
                 seen += 1
                 batches_since_step += 1
 
@@ -1394,6 +1392,28 @@ class TopoGPT3Trainer:
     # Eval
     # ------------------------------------------------------------------
 
+    def _lm_loss(self, bx: torch.Tensor, by: torch.Tensor
+                 ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
+        """Mean token CE, model aux loss, argmax hits and token count.
+
+        With CE_CHUNK > 0 the head and CE run over sequence slices
+        (topogpt3.losses.chunked_head_ce) so [B, L, V] logits never exist;
+        otherwise the legacy full-logits path is used. Both give the same
+        mean CE (tests/test_chunked_ce.py).
+        """
+        chunk = self.config.CE_CHUNK
+        if chunk > 0:
+            hidden, aux, _ = self.model(bx, return_hidden=True)
+            loss_sum, n_correct, n_tok = chunked_head_ce(
+                hidden, by, self.model.lm_head, chunk=chunk)
+            return loss_sum / max(n_tok, 1), aux, n_correct, n_tok
+        logits, aux, _ = self.model(bx)
+        lm_loss = F.cross_entropy(
+            logits.view(-1, self.base_cfg.VOCAB_SIZE), by.view(-1))
+        with torch.no_grad():
+            n_correct = (logits.argmax(dim=-1) == by).sum()
+        return lm_loss, aux, n_correct, int(by.numel())
+
     @torch.no_grad()
     def _evaluate(self, dl: torch.utils.data.DataLoader) -> Tuple[float, float, float]:
         """Devuelve (avg_loss, perplexity, token_accuracy)."""
@@ -1412,15 +1432,10 @@ class TopoGPT3Trainer:
                 dtype=self.amp_dtype,
                 enabled=self.config.USE_AMP,
             ):
-                logits, _, _ = self.model(bx)
-                loss = F.cross_entropy(
-                    logits.view(-1, self.base_cfg.VOCAB_SIZE),
-                    by.view(-1),
-                )
+                loss, _, hits, n_tok = self._lm_loss(bx, by)
             total_loss += float(loss.item())
-            preds = logits.argmax(dim=-1)
-            n_correct += int((preds == by).sum().item())
-            n_tokens += int(by.numel())
+            n_correct += int(hits)
+            n_tokens += n_tok
             n_batches += 1
         self.model.train()
         if n_batches == 0:
@@ -1559,6 +1574,8 @@ def parse_args() -> argparse.Namespace:
                         "Por defecto se hace auto-resume si existe 'last/'.")
     p.add_argument("--force-prepare", action="store_true",
                    help="Fuerza re-tokenizacion ignorando cache.")
+    p.add_argument("--ce-chunk", type=int, default=0,
+                   help="Head+CE por trozos de N posiciones (0 = legacy, logits completos).")
     p.add_argument("--device", type=str, default=None,
                    help="Override de device (cuda|cpu|cuda:0|...)")
     return p.parse_args()
@@ -1569,6 +1586,7 @@ def main() -> None:
     cfg = TopoGPT3Config(SCALE=args.scale)
     if args.device:
         cfg.DEVICE = args.device
+    cfg.CE_CHUNK = max(0, int(args.ce_chunk))
 
     if not (args.prepare_data or args.train or args.eval_holdout):
         print("Nada que hacer. Pasa --prepare-data, --train o --eval-holdout.",
