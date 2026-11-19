@@ -48,6 +48,8 @@ from safetensors.torch import save_file as st_save
 from torch import nn
 from torch.utils.checkpoint import checkpoint as grad_ckpt
 
+from .attention import window_attention
+
 warnings.filterwarnings("ignore")
 
 # ============================================================================
@@ -113,6 +115,15 @@ class TopoGPT2Config:
 
     # --- Sliding Window Attention ---
     ATTN_WINDOW: int = 0  # 0 = full attention; N = sliding window of N tokens
+    # Window backend: 'block' (exact, O(L*W) memory, no compile), 'flex'
+    # (FlexAttention BlockMask, compiled) or 'dense' ([L,L] reference mask).
+    ATTN_BACKEND: str = "block"
+
+    # --- Long context: token-chunked QuaternionTorusBrain ---
+    # >0: the shared torus brain runs over slices of BRAIN_CHUNK tokens, each
+    # under its own (nested) gradient checkpoint. Exact: the brain is
+    # token-wise; recon_loss is re-weighted to the same global mean.
+    BRAIN_CHUNK: int = 0
 
     # --- Latent Memory Tokens (context compression) ---
     N_MEMORY_TOKENS: int = (
@@ -1060,6 +1071,7 @@ class MultiHeadAttention(nn.Module):
         self.n_groups = config.GQA_GROUPS  # n_heads // n_kv
         self.d_head = d_model // n_heads
         self.window_size = config.ATTN_WINDOW  # 0 = full attention
+        self.window_backend = getattr(config, "ATTN_BACKEND", "block")
 
         # Q con n_heads completo; K/V con n_kv (GQA)
         self.q_proj = nn.Linear(d_model, n_heads * self.d_head, bias=False)
@@ -1077,12 +1089,15 @@ class MultiHeadAttention(nn.Module):
         is_causal: bool = True,
         past_kv: tuple[torch.Tensor, torch.Tensor] | None = None,
         position_offset: int | None = None,
+        n_global: int = 0,
     ) -> tuple[torch.Tensor, tuple[torch.Tensor, torch.Tensor]]:
         """
         Args:
             x:        [B, S, D]
             is_causal: usar mascara causal
             past_kv:  (K_cache, V_cache) de pasos anteriores o None
+            n_global: primeras posiciones (memory tokens) visibles para toda
+                      query posterior aunque queden fuera de la ventana
         Returns:
             out:      [B, S, D]
             kv_cache: (K, V) completos para cachear en generate()
@@ -1105,19 +1120,17 @@ class MultiHeadAttention(nn.Module):
             K = torch.cat([past_kv[0], K], dim=2)
             V = torch.cat([past_kv[1], V], dim=2)
 
-        attn_mask = None
         use_causal = is_causal and past_kv is None
+        windowed = False
 
         if self.window_size > 0:
             if past_kv is None:
-                S_q = Q.shape[2]
-                S_kv = K.shape[2]
-                if S_kv > self.window_size:
-                    row = torch.arange(S_q, device=Q.device).unsqueeze(1)
-                    col = torch.arange(S_kv, device=Q.device).unsqueeze(0)
-                    upper = row < col
-                    outside = (row - col) >= self.window_size
-                    attn_mask = upper | outside
+                # Ventana causal: q en p ve k sii k <= p y p - k < W.
+                # (La version anterior pasaba a SDPA la mascara "enmascarado"
+                # como si fuera "permitido": con S > W cada token veia el
+                # futuro y no su ventana. Ver plans/audit.md.)
+                windowed = is_causal and K.shape[2] > self.window_size
+                if windowed:
                     use_causal = False
             else:
                 if K.shape[2] > self.window_size:
@@ -1142,15 +1155,27 @@ class MultiHeadAttention(nn.Module):
         inv_temp = 1.0 / self.temperature.abs().clamp(min=1e-6)
         Q = Q * inv_temp
 
-        out = F.scaled_dot_product_attention(
-            Q,
-            K_full,
-            V_exp,
-            attn_mask=attn_mask,
-            dropout_p=self.dropout_p if self.training else 0.0,
-            is_causal=use_causal,
-            scale=self.d_head**-0.5,
-        )  # [B, n_heads, S, d_head]
+        dropout_p = self.dropout_p if self.training else 0.0
+        if windowed:
+            out = window_attention(
+                Q,
+                K_full,
+                V_exp,
+                self.window_size,
+                backend=self.window_backend,
+                dropout_p=dropout_p,
+                scale=self.d_head**-0.5,
+                n_global=n_global,
+            )
+        else:
+            out = F.scaled_dot_product_attention(
+                Q,
+                K_full,
+                V_exp,
+                dropout_p=dropout_p,
+                is_causal=use_causal,
+                scale=self.d_head**-0.5,
+            )  # [B, n_heads, S, d_head]
 
         out = out.transpose(1, 2).contiguous().view(B, S, D)
         return self.o_proj(out), kv_cache
@@ -1184,9 +1209,13 @@ class TopoGPT2Layer(nn.Module):
         x: torch.Tensor,
         past_kv: tuple | None = None,
         position_offset: int | None = None,
+        n_global: int = 0,
     ) -> tuple[torch.Tensor, torch.Tensor, tuple]:
         attn_out, kv_cache = self.attn(
-            self.norm1(x), past_kv=past_kv, position_offset=position_offset
+            self.norm1(x),
+            past_kv=past_kv,
+            position_offset=position_offset,
+            n_global=n_global,
         )
         x = x + self.dropout(attn_out)
         brain_out, aux_loss = self.topo_brain(self.norm2(x))
@@ -1198,6 +1227,7 @@ class TopoGPT2Layer(nn.Module):
         x: torch.Tensor,
         past_kv: tuple | None = None,
         position_offset: int | None = None,
+        n_global: int = 0,
     ) -> tuple[torch.Tensor, torch.Tensor, tuple]:
         """
         Retorna (x_out, aux_loss, kv_cache).
@@ -1206,12 +1236,14 @@ class TopoGPT2Layer(nn.Module):
         if self.use_ckpt and self.training and past_kv is None:
 
             def ckpt_fn(x_in):
-                out, al, kvc = self._forward_impl(x_in, past_kv=None)
+                out, al, kvc = self._forward_impl(x_in, past_kv=None, n_global=n_global)
                 return out, al
 
             out, al = grad_ckpt(ckpt_fn, x, use_reentrant=False)
             return out, al, None  # kv_cache no disponible con ckpt (solo entrenamiento)
-        return self._forward_impl(x, past_kv=past_kv, position_offset=position_offset)
+        return self._forward_impl(
+            x, past_kv=past_kv, position_offset=position_offset, n_global=n_global
+        )
 
 
 # ============================================================================
@@ -1331,7 +1363,9 @@ class TopoGPT2(nn.Module):
             x = torch.cat([mem, seg_emb], dim=1)
 
             for layer in self.layers:
-                x, al, _ = layer(x)
+                # Memory tokens: globales, visibles aunque la ventana sea menor
+                # que N_mem + segmento (T2.3).
+                x, al, _ = layer(x, n_global=N_mem)
                 total_aux = total_aux + al
 
             seg_out = x[:, N_mem:, :]
