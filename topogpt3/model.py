@@ -596,6 +596,7 @@ class QuaternionTorusBrain(nn.Module):
         self.n_angular = config.TORUS_ANGULAR_BINS  # 4
         self.n_nodes = config.N_TORUS_NODES  # 8
         self.config = config
+        self.token_chunk = int(getattr(config, "BRAIN_CHUNK", 0))
 
         # Autoencoder espectral
         self.spectral_ae = SpectralAutoencoder(config)
@@ -747,12 +748,37 @@ class QuaternionTorusBrain(nn.Module):
         """
         x: [B, S, D_MODEL]
         → output: [B, S, D_MODEL], recon_loss: scalar
+
+        Con BRAIN_CHUNK > 0 los B·S tokens se procesan en trozos, cada uno
+        bajo su propio gradient checkpoint (anidado en el de la capa): el
+        pico de activaciones del brain pasa de O(B·S) a O(BRAIN_CHUNK).
+        Es exacto porque el pipeline es token a token; recon_loss (media de
+        MSE) se recompone ponderando cada trozo por su fracción de tokens.
         """
         B, S, D = x.shape
-        device = x.device
-
-        # 1. Flatten para procesamiento paralelo
         x_flat = x.reshape(B * S, D)  # [BS, D]
+        n_tok = x_flat.shape[0]
+        chunk = self.token_chunk
+        if chunk <= 0 or n_tok <= chunk:
+            out_flat, recon_loss = self._forward_flat(x_flat)
+            return out_flat.reshape(B, S, D), recon_loss
+        use_ckpt = torch.is_grad_enabled() and (
+            x_flat.requires_grad or any(p.requires_grad for p in self.parameters())
+        )
+        outs, recons = [], []
+        for s in range(0, n_tok, chunk):
+            xc = x_flat[s : s + chunk]
+            if use_ckpt:
+                o, r = grad_ckpt(self._forward_flat, xc, use_reentrant=False)
+            else:
+                o, r = self._forward_flat(xc)
+            outs.append(o)
+            recons.append(r * (xc.shape[0] / n_tok))
+        return torch.cat(outs, dim=0).reshape(B, S, D), torch.stack(recons).sum()
+
+    def _forward_flat(self, x_flat: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """x_flat: [N, D_MODEL] (tokens aplanados) → ([N, D_MODEL], recon_loss)."""
+        BS, D = x_flat.shape
 
         # 2. Spectral Autoencoder: filtrado + compresión
         z, recon_loss = self.spectral_ae(x_flat)  # z: [BS, D_LAT]
@@ -774,20 +800,20 @@ class QuaternionTorusBrain(nn.Module):
 
         # 6. QuaternionSpectralLayer 2D sobre el grid del toro
         #    Reshape: [BS, N_NODES, D_MODEL] → [BS, 4*D_QUAT, RADIAL, ANGULAR]
-        grid = nodes.view(B * S, self.n_radial, self.n_angular, D)
+        grid = nodes.view(BS, self.n_radial, self.n_angular, D)
         grid = grid.permute(0, 3, 1, 2)  # [BS, D_MODEL, RADIAL, ANGULAR]
         # Reorganizar en 4 canales cuaterniones
         d_q = self.d_q
-        grid_q = grid.view(B * S, 4, d_q, self.n_radial, self.n_angular)
+        grid_q = grid.view(BS, 4, d_q, self.n_radial, self.n_angular)
         # [BS, 4, D_QUAT, RADIAL, ANGULAR] → [BS, 4*D_QUAT, RADIAL, ANGULAR]
         grid_q = grid_q.permute(0, 1, 2, 3, 4).reshape(
-            B * S, 4 * d_q, self.n_radial, self.n_angular
+            BS, 4 * d_q, self.n_radial, self.n_angular
         )
         grid_spec = self.spectral_ae.process_torus_grid(grid_q)  # [BS, 4*D_QUAT, R, A]
 
         # Volver a [BS, N_NODES, D_MODEL]
-        grid_back = grid_spec.view(B * S, 4, d_q, self.n_radial, self.n_angular)
-        grid_back = grid_back.permute(0, 3, 4, 1, 2).reshape(B * S, self.n_nodes, D)
+        grid_back = grid_spec.view(BS, 4, d_q, self.n_radial, self.n_angular)
+        grid_back = grid_back.permute(0, 3, 4, 1, 2).reshape(BS, self.n_nodes, D)
 
         # 7. Message-passing cuaternión sobre el grafo toro
         nodes_mp = self._message_passing(grid_back)  # [BS, N_NODES, D_MODEL]
@@ -796,10 +822,7 @@ class QuaternionTorusBrain(nn.Module):
         out_flat = (attn_w.unsqueeze(-1) * nodes_mp).sum(dim=1)  # [BS, D_MODEL]
         out_flat = self.readout(out_flat)  # [BS, D_MODEL]
 
-        # 9. Reshape a secuencia
-        output = out_flat.reshape(B, S, D)  # [B, S, D_MODEL]
-
-        return output, recon_loss
+        return out_flat, recon_loss
 
 
 # ============================================================================
