@@ -1269,10 +1269,13 @@ class TopoGPT2(nn.Module):
         token_ids: torch.Tensor,
         past_kvs: list[tuple | None] | None = None,
         position_offset: int = 0,
+        return_hidden: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor, list[tuple]]:
         """
         token_ids: [B, S]  (enteros)
         past_kvs:  lista de (K, V) por capa, o None para entrenamiento
+        return_hidden: si True devuelve el estado final normalizado [B, S, D]
+            en lugar de los logits (para topogpt3.losses.chunked_head_ce).
         → logits: [B, S, VOCAB_SIZE], aux_loss: scalar, new_kvs: list[(K,V)]
         """
         x = self.token_embed(token_ids)  # [B, S, D_MODEL]
@@ -1287,6 +1290,8 @@ class TopoGPT2(nn.Module):
             new_kvs.append(kvc)
 
         x = self.final_norm(x)
+        if return_hidden:
+            return x, total_aux / len(self.layers), new_kvs
         logits = self.lm_head(x)
         return logits, total_aux / len(self.layers), new_kvs
 
