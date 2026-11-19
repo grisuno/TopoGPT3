@@ -439,6 +439,13 @@ class QuaternionSpectralLayer(nn.Module):
         x: [B, 4*in_q, H, W]  (4 canales cuaterniones sobre grid espacial)
         → [B, 4*out_q, H, W]
         """
+        # FFT + contracciones complejas siempre en fp32/complex64: cuFFT en
+        # fp16 solo admite tamaños potencia de 2 y pierde precisión; los
+        # kernels kr/ki son fp32 (master weights). GradScaler no cambia.
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            return self._forward_fp32(x.float())
+
+    def _forward_fp32(self, x: torch.Tensor) -> torch.Tensor:
         q = self.in_q
         xw, xx, xy, xz = x[:, :q], x[:, q : 2 * q], x[:, 2 * q : 3 * q], x[:, 3 * q :]
 
@@ -531,10 +538,11 @@ class SpectralAutoencoder(nn.Module):
     def _filter1d(
         self, x: torch.Tensor, kr: torch.Tensor, ki: torch.Tensor
     ) -> torch.Tensor:
-        """Filtro espectral 1D: x[..., D] → filtrado[..., D]"""
-        X = torch.fft.rfft(x, dim=-1)
-        K = torch.complex(kr, ki)
-        return torch.fft.irfft(X * K, n=self.d_model, dim=-1)
+        """Filtro espectral 1D: x[..., D] → filtrado[..., D] (siempre fp32)."""
+        with torch.autocast(device_type=x.device.type, enabled=False):
+            X = torch.fft.rfft(x.float(), dim=-1)
+            K = torch.complex(kr.float(), ki.float())
+            return torch.fft.irfft(X * K, n=self.d_model, dim=-1)
 
     def encode(self, x: torch.Tensor) -> torch.Tensor:
         """x: [..., D_MODEL] → latent: [..., D_LAT]"""
