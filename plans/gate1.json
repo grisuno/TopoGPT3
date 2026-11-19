@@ -1,0 +1,178 @@
+{
+  "chunkce_3060": {
+    "max_seq_len": 25600,
+    "at_max": {
+      "ok": true,
+      "device": "cuda:0",
+      "gpu": "NVIDIA GeForce RTX 3060",
+      "seq_len": 25600,
+      "scale": "small",
+      "attn_window": 128,
+      "chunk_ce": "on",
+      "ce_chunk": 1024,
+      "grad_ckpt": true,
+      "overrides": [],
+      "peak_alloc_mib": 10403.7,
+      "peak_reserved_mib": 11104.0,
+      "step_s": 22.1265,
+      "tokens_per_s": 1157.0,
+      "loss": 10.8856,
+      "torch": "2.6.0+cu124"
+    },
+    "trials": [
+      {
+        "seq_len": 32768,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      },
+      {
+        "seq_len": 16384,
+        "ok": true,
+        "peak_alloc_mib": 6498.3,
+        "peak_reserved_mib": 7602.0,
+        "tokens_per_s": 1447.8,
+        "oom": null
+      },
+      {
+        "seq_len": 24576,
+        "ok": true,
+        "peak_alloc_mib": 9953.7,
+        "peak_reserved_mib": 11102.0,
+        "tokens_per_s": 1234.7,
+        "oom": null
+      },
+      {
+        "seq_len": 28672,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      },
+      {
+        "seq_len": 26624,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      },
+      {
+        "seq_len": 25600,
+        "ok": true,
+        "peak_alloc_mib": 10403.7,
+        "peak_reserved_mib": 11104.0,
+        "tokens_per_s": 1157.0,
+        "oom": null
+      },
+      {
+        "seq_len": 26112,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      },
+      {
+        "seq_len": 25856,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      }
+    ],
+    "granularity": 256
+  },
+  "chunkce_2060": {
+    "max_seq_len": 13056,
+    "at_max": {
+      "ok": true,
+      "device": "cuda:1",
+      "gpu": "NVIDIA GeForce RTX 2060",
+      "seq_len": 13056,
+      "scale": "small",
+      "attn_window": 128,
+      "chunk_ce": "on",
+      "ce_chunk": 1024,
+      "grad_ckpt": true,
+      "overrides": [],
+      "peak_alloc_mib": 5167.6,
+      "peak_reserved_mib": 5778.0,
+      "step_s": 10.4552,
+      "tokens_per_s": 1248.8,
+      "loss": 10.8881,
+      "torch": "2.6.0+cu124"
+    },
+    "trials": [
+      {
+        "seq_len": 16384,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      },
+      {
+        "seq_len": 8192,
+        "ok": true,
+        "peak_alloc_mib": 3298.8,
+        "peak_reserved_mib": 3878.0,
+        "tokens_per_s": 1341.3,
+        "oom": null
+      },
+      {
+        "seq_len": 12288,
+        "ok": true,
+        "peak_alloc_mib": 4866.5,
+        "peak_reserved_mib": 5722.0,
+        "tokens_per_s": 1275.7,
+        "oom": null
+      },
+      {
+        "seq_len": 14336,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      },
+      {
+        "seq_len": 13312,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      },
+      {
+        "seq_len": 12800,
+        "ok": true,
+        "peak_alloc_mib": 5067.0,
+        "peak_reserved_mib": 5784.0,
+        "tokens_per_s": 1262.8,
+        "oom": null
+      },
+      {
+        "seq_len": 13056,
+        "ok": true,
+        "peak_alloc_mib": 5167.6,
+        "peak_reserved_mib": 5778.0,
+        "tokens_per_s": 1248.8,
+        "oom": null
+      }
+    ],
+    "granularity": 256
+  },
+  "_meta": {
+    "phase": "gate1",
+    "change": "--chunk-ce on --ce-chunk 1024 (T1.1-T1.3)",
+    "date": "2026-11-19",
+    "batch": 1,
+    "scale": "small",
+    "attn_window": 128
+  }
+}

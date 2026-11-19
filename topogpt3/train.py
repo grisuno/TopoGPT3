@@ -170,6 +170,10 @@ class TopoGPT3Config:
 
     # --- Long context ---
     CE_CHUNK: int = 0   # >0: head + CE por trozos de N posiciones (sin logits [B,L,V]); 0 = legacy
+    BRAIN_CHUNK: int = 0   # >0: QuaternionTorusBrain por trozos de N tokens (checkpoint anidado)
+    ATTN_BACKEND: str = "block"   # ventana: block | flex | dense (ver topogpt3/attention.py)
+    OPTIM: str = "adamw"   # adamw | adamw8bit (requiere el extra opcional bitsandbytes)
+    DATALOADER_WORKERS: int = 2   # 0 = carga en el proceso principal
 
     def build_topogpt2_config(self, max_seq_len: int,
                               attn_window: Optional[int] = None) -> TopoGPT2Config:
@@ -191,7 +195,30 @@ class TopoGPT3Config:
         cfg.MAX_SEQ_LEN = max_seq_len
         if attn_window is not None and attn_window > 0:
             cfg.ATTN_WINDOW = attn_window
+        cfg.BRAIN_CHUNK = self.BRAIN_CHUNK
+        cfg.ATTN_BACKEND = self.ATTN_BACKEND
         return cfg
+
+
+def build_optimizer(model: nn.Module, config: TopoGPT3Config) -> torch.optim.Optimizer:
+    """AdamW (default) or bitsandbytes AdamW8bit when OPTIM == 'adamw8bit'.
+
+    All parameters are real fp32 tensors (complex kernels are stored as kr/ki
+    pairs), so 8-bit optimizer states are applicable without special cases.
+    """
+    kwargs = dict(lr=config.LEARNING_RATE, weight_decay=config.WEIGHT_DECAY,
+                  betas=(0.9, 0.95))
+    if config.OPTIM == "adamw":
+        return torch.optim.AdamW(model.parameters(), **kwargs)
+    if config.OPTIM == "adamw8bit":
+        try:
+            import bitsandbytes as bnb
+        except ImportError as exc:
+            raise RuntimeError(
+                "OPTIM=adamw8bit requiere bitsandbytes: pip install -e '.[bnb]'"
+            ) from exc
+        return bnb.optim.AdamW8bit(model.parameters(), **kwargs)
+    raise ValueError(f"OPTIM desconocido: {config.OPTIM!r} (adamw|adamw8bit)")
 
 
 # ============================================================================

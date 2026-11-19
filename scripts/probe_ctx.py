@@ -39,11 +39,15 @@ def _build(args):
     import torch
 
     from topogpt3.model import TopoGPT2
-    from topogpt3.train import TopoGPT3Config, apply_gauss_patch
+    from topogpt3.train import TopoGPT3Config, apply_gauss_patch, build_optimizer
 
     cfg3 = TopoGPT3Config(SCALE=args.scale)
     cfg3.DEVICE = args.device
     cfg3.GRADIENT_CHECKPOINTING = not args.no_grad_ckpt
+    cfg3.BRAIN_CHUNK = args.brain_chunk
+    cfg3.ATTN_BACKEND = args.attn_backend
+    cfg3.OPTIM = args.optim
+    cfg3.LEARNING_RATE = 1e-4
     if cfg3.USE_GAUSS_COMPLEX_MULT:
         apply_gauss_patch()
     cfg = cfg3.build_topogpt2_config(args.seq_len, attn_window=args.attn_window)
@@ -54,8 +58,7 @@ def _build(args):
         setattr(cfg, k, type(getattr(cfg, k))(v))
     torch.manual_seed(0)
     model = TopoGPT2(cfg).to(args.device)
-    opt = torch.optim.AdamW(model.parameters(), lr=1e-4, weight_decay=0.1,
-                            betas=(0.9, 0.95))
+    opt = build_optimizer(model, cfg3)
     scaler = torch.amp.GradScaler("cuda", enabled=True)
     return cfg, model, opt, scaler
 
@@ -114,6 +117,9 @@ def run_once(args) -> dict:
         "chunk_ce": args.chunk_ce,
         "ce_chunk": args.ce_chunk if args.chunk_ce == "on" else 0,
         "grad_ckpt": cfg.GRADIENT_CHECKPOINTING,
+        "brain_chunk": cfg.BRAIN_CHUNK,
+        "attn_backend": cfg.ATTN_BACKEND,
+        "optim": args.optim,
         "overrides": args.override or [],
         "peak_alloc_mib": round(torch.cuda.max_memory_allocated(dev) / MIB, 1),
         "peak_reserved_mib": round(torch.cuda.max_memory_reserved(dev) / MIB, 1),
@@ -128,7 +134,8 @@ def _child_cmd(args, seq_len: int) -> list[str]:
     cmd = [sys.executable, __file__, "--device", args.device, "--seq-len", str(seq_len),
            "--scale", args.scale, "--attn-window", str(args.attn_window),
            "--chunk-ce", args.chunk_ce, "--ce-chunk", str(args.ce_chunk),
-           "--steps", str(args.steps), "--json"]
+           "--steps", str(args.steps), "--brain-chunk", str(args.brain_chunk),
+           "--attn-backend", args.attn_backend, "--optim", args.optim, "--json"]
     if args.no_grad_ckpt:
         cmd.append("--no-grad-ckpt")
     for kv in args.override or []:
@@ -179,6 +186,10 @@ def main() -> int:
     ap.add_argument("--chunk-ce", choices=["on", "off"], default="off")
     ap.add_argument("--ce-chunk", type=int, default=1024)
     ap.add_argument("--no-grad-ckpt", action="store_true")
+    ap.add_argument("--brain-chunk", type=int, default=0,
+                    help="QuaternionTorusBrain token chunk (0 = whole sequence)")
+    ap.add_argument("--attn-backend", default="block", choices=["block", "flex", "dense"])
+    ap.add_argument("--optim", default="adamw", choices=["adamw", "adamw8bit"])
     ap.add_argument("--override", action="append", help="TopoGPT2Config KEY=VALUE")
     ap.add_argument("--steps", type=int, default=3)
     ap.add_argument("--json", action="store_true", help="single JSON line on stdout")
