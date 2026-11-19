@@ -1,0 +1,181 @@
+{
+  "baseline_3060": {
+    "max_seq_len": 21760,
+    "at_max": {
+      "ok": true,
+      "device": "cuda:0",
+      "gpu": "NVIDIA GeForce RTX 3060",
+      "seq_len": 21760,
+      "scale": "small",
+      "attn_window": 128,
+      "chunk_ce": "off",
+      "ce_chunk": 0,
+      "grad_ckpt": true,
+      "overrides": [],
+      "peak_alloc_mib": 10963.0,
+      "peak_reserved_mib": 11098.0,
+      "step_s": 16.409,
+      "tokens_per_s": 1326.1,
+      "loss": 10.8853,
+      "torch": "2.6.0+cu124"
+    },
+    "trials": [
+      {
+        "seq_len": 32768,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      },
+      {
+        "seq_len": 16384,
+        "ok": true,
+        "peak_alloc_mib": 8333.8,
+        "peak_reserved_mib": 10022.0,
+        "tokens_per_s": 1417.1,
+        "oom": null
+      },
+      {
+        "seq_len": 24576,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      },
+      {
+        "seq_len": 20480,
+        "ok": true,
+        "peak_alloc_mib": 10337.0,
+        "peak_reserved_mib": 10522.0,
+        "tokens_per_s": 1322.0,
+        "oom": null
+      },
+      {
+        "seq_len": 22528,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      },
+      {
+        "seq_len": 21504,
+        "ok": true,
+        "peak_alloc_mib": 10837.8,
+        "peak_reserved_mib": 11002.0,
+        "tokens_per_s": 1356.2,
+        "oom": null
+      },
+      {
+        "seq_len": 22016,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      },
+      {
+        "seq_len": 21760,
+        "ok": true,
+        "peak_alloc_mib": 10963.0,
+        "peak_reserved_mib": 11098.0,
+        "tokens_per_s": 1326.1,
+        "oom": null
+      }
+    ],
+    "granularity": 256
+  },
+  "baseline_2060": {
+    "max_seq_len": 10752,
+    "at_max": {
+      "ok": true,
+      "device": "cuda:1",
+      "gpu": "NVIDIA GeForce RTX 2060",
+      "seq_len": 10752,
+      "scale": "small",
+      "attn_window": 128,
+      "chunk_ce": "off",
+      "ce_chunk": 0,
+      "grad_ckpt": true,
+      "overrides": [],
+      "peak_alloc_mib": 5579.3,
+      "peak_reserved_mib": 5762.0,
+      "step_s": 8.1883,
+      "tokens_per_s": 1313.1,
+      "loss": 10.8827,
+      "torch": "2.6.0+cu124"
+    },
+    "trials": [
+      {
+        "seq_len": 16384,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      },
+      {
+        "seq_len": 8192,
+        "ok": true,
+        "peak_alloc_mib": 4327.3,
+        "peak_reserved_mib": 5216.0,
+        "tokens_per_s": 1363.2,
+        "oom": null
+      },
+      {
+        "seq_len": 12288,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      },
+      {
+        "seq_len": 10240,
+        "ok": true,
+        "peak_alloc_mib": 5328.9,
+        "peak_reserved_mib": 5502.0,
+        "tokens_per_s": 1320.8,
+        "oom": null
+      },
+      {
+        "seq_len": 11264,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      },
+      {
+        "seq_len": 10752,
+        "ok": true,
+        "peak_alloc_mib": 5579.3,
+        "peak_reserved_mib": 5762.0,
+        "tokens_per_s": 1313.1,
+        "oom": null
+      },
+      {
+        "seq_len": 11008,
+        "ok": false,
+        "peak_alloc_mib": null,
+        "peak_reserved_mib": null,
+        "tokens_per_s": null,
+        "oom": true
+      }
+    ],
+    "granularity": 256
+  },
+  "_meta": {
+    "commit": "f1c2cdc (legacy path, chunk_ce=off)",
+    "date": "2026-11-19",
+    "batch": 1,
+    "scale": "small",
+    "attn_window": 128,
+    "grad_ckpt": true,
+    "amp": "fp16",
+    "granularity": 256,
+    "note": "3060 has ~850 MiB used by the display server"
+  }
+}
