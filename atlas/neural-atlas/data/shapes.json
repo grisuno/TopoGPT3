@@ -103,5 +103,16 @@
       256,
       344
     ]
+  },
+  "counts": {
+    "embed": 12865792,
+    "final_norm": 256,
+    "memory": 8192,
+    "attention_per_layer": 163841,
+    "shared_per_layer": 709784,
+    "router_per_layer": 1024,
+    "norm_per_layer": 512,
+    "expert": 264192,
+    "experts_per_layer": 1056768
   }
 }

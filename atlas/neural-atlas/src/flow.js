@@ -10,7 +10,10 @@ export function flowSections(layer, pass) {
     add(
       'Look up the input',
       'teal',
-      [[['embed_tokens', 'Embedding table']], `Copy row ${num(pass.id)} into the ${D}-value residual stream.`],
+      [
+        [['embed_tokens', 'Embedding table']],
+        `Copy row ${num(pass.id)} into the ${D}-value residual stream.`,
+      ],
       ['embedVector', 'Embedding'],
     )
   add(
@@ -36,10 +39,10 @@ export function flowSections(layer, pass) {
     [
       [['norm2.weight', 'Pre-brain norm']],
       [
-        ['topo_brain.router', 'Gravity router'],
-        ['topo_brain.shared_expert.torus_proj.2', 'Shared gate'],
+        ['topo_brain.router', 'Expert router'],
+        ['topo_brain.shared_expert.torus_proj.2', 'Torus angles'],
       ],
-      `Softmax the ${K} highest router scores. Expert #${info.ids[0]} takes ${pct(info.scores[0])} of that mix. The shared torus expert runs at ${pct(info.shared)}.`,
+      `Softmax the ${E} router scores, keep the top ${K} and renormalize. Expert #${info.ids[0]} takes ${pct(info.scores[0])} of that mix. The shared torus expert runs for every token; its share of the combined update is ${pct(info.shared)}.`,
     ],
     ['experts', 'Router scores'],
   )

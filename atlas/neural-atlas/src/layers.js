@@ -1,4 +1,21 @@
-import { clamp, clean, esc, parts, pct, num, N, two, K, E, D, WIDTH, HEADS, KV_HEADS, SHARED, expertSamples } from './model.js'
+import {
+  clamp,
+  clean,
+  esc,
+  parts,
+  pct,
+  num,
+  N,
+  two,
+  K,
+  E,
+  D,
+  WIDTH,
+  HEADS,
+  KV_HEADS,
+  SHARED,
+  expertSamples,
+} from './model.js'
 import { go, signed, miniStat } from './probes.js'
 
 export const layerChooser = cursor =>
@@ -27,7 +44,7 @@ export function attentionPanel({ pass, frame, ex, layer }, opt) {
     ${Array.from({ length: HEADS }, (_, h) => `<button class="head-row" aria-pressed="${h === chosen}" data-head="${h}"><b>${two(h + 1)}</b>${tokens.map((s, j) => `<i style="--weight:${Math.sqrt(values[h * n + j])}" title="Head ${h + 1} · ${esc(parts(s.text))} · ${pct(values[h * n + j])}"></i>`).join('')}</button>`).join('')}</div>
     <div class="attn-tokens">${tokens.map((t, i) => `<span class="${i === focus ? 'top-pos' : ''}">${esc(clean(t.text))} <b>${pct(head[i])}</b></span>`).join('')}</div>
     <p>Each row sums to 100% before rounding. A weighted sum of the value vectors passes through the output projection. These weights describe one step of computation. They cannot explain a whole prediction by themselves.</p>
-    <details><summary>How does the sliding window work?</summary><p>${HEADS} query heads share ${KV_HEADS} sets of keys and values. Rotary encoding adjusts ${32} coordinates per head for position. A query at position p attends key k only if k ≤ p and p − k is below the window. This keeps memory linear in the sequence length.</p></details>`
+    <details><summary>How does the sliding window work?</summary><p>${HEADS} query heads share ${KV_HEADS} sets of keys and values. Rotary encoding adjusts ${D / HEADS} coordinates per head for position. A query at position p attends key k only if k ≤ p and p − k is below the window. This keeps memory linear in the sequence length.</p></details>`
   return {
     title: 'Sliding-window attention',
     kicker: context(pass, layer),
@@ -78,13 +95,21 @@ export function expertPanel({ pass, layer }, opt) {
     </div>
     <span class="fine" id="expert-readout">${shared ? 'The shared expert is always active.' : `Expert ${id} · router logit ${signed(info.router[id], 4)}`} · IDs start at zero</span>
     <section class="sub-section">
-      <h3>${shared ? 'Shared expert' : 'Expert ' + id} <span class="muted">· ${num(3 * WIDTH * D)} weights</span></h3>
-      <p>Two ${D} → ${WIDTH} projections produce a gate and an “up” vector. The gate passes through SiLU and multiplies the up vector element by element. A third matrix maps those ${WIDTH} products back to ${D} values.</p>
+      <h3>${shared ? 'Shared expert' : 'Expert ' + id} <span class="muted">· ${shared ? 'torus' : num(3 * WIDTH * D) + ' weights'}</span></h3>
+      ${
+        shared
+          ? `<p>The hidden state is filtered spectrally, mapped to two torus angles, assigned to eight nodes, processed by quaternion spectral layers and message passing, then read out through ${D} → ${SHARED} → ${D}.</p>`
+          : `<p>Two ${D} → ${WIDTH} projections produce a gate and an “up” vector. The gate passes through SiLU and multiplies the up vector element by element. A third matrix maps those ${WIDTH} products back to ${D} values.</p>`
+      }
       <div class="sample-tabs">
-        <span>First eight hidden coordinates</span><div class="segmented">${Array.from({ length: 8 }, (_, i) => `<button data-coordinate="${i}" aria-pressed="${bin === i}">${i}</button>`).join('')}</div>
+        <span>${shared ? 'First eight readout coordinates' : 'First eight hidden coordinates'}</span><div class="segmented">${Array.from({ length: 8 }, (_, i) => `<button data-coordinate="${i}" aria-pressed="${bin === i}">${i}</button>`).join('')}</div>
       </div>
-      <div class="formula">SiLU(${signed(x, 4)}) × ${signed(y, 4)} ≈ ${signed(act, 5)}</div>
-      <p>For output coordinate 0, this expert contributes ${signed(samples.down[0], 5)} × ${scale.toFixed(4)} ≈ <b>${signed(contribution, 5)}</b>. Adding all ${K + 1} contributions gives <b>${signed(info.moeUpdate, 5)}</b> before the residual update.</p>
+      <div class="formula">${shared ? `torus angle ${signed(x, 4)} · readout ${signed(y, 4)} → ${signed(samples.down[0], 5)}` : `SiLU(${signed(x, 4)}) × ${signed(y, 4)} ≈ ${signed(act, 5)}`}</div>
+      <p>${
+        shared
+          ? `The shared output is added in full to the routed mix. Its share of the combined update is ${pct(info.shared)}.`
+          : `For output coordinate 0, this expert contributes ${signed(samples.down[0], 5)} × ${scale.toFixed(4)} ≈ <b>${signed(contribution, 5)}</b>. Adding all ${K + 1} contributions gives <b>${signed(info.moeUpdate, 5)}</b> before the residual update.`
+      }</p>
     </section>
     <div class="sub-actions">${go('residual', 'Where the sum goes')}${go('matrices', 'Explore matrices')}</div>`,
     mount(root) {

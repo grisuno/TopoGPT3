@@ -1,9 +1,11 @@
 # Neural Atlas · TopoGPT3
 
-A port of [Neural Atlas (qwen-atlas)](https://github.com/sashasaw/qwen-atlas/)
-to TopoGPT3. The viewer is unchanged in spirit: a Three.js/WebGL scene of the
-decoder stack, expandable layers, token playback, an inspector with numerical
-probes, a parameter map and a field guide.
+A port of [Neural Atlas](https://github.com/sashasaw/qwen-atlas/) by
+[sashasaw](https://github.com/sashasaw) to TopoGPT3. Many thanks to the original
+author: the Three.js/WebGL scene, the viewer interface, the unfolding
+interaction and the recording format come from that project. The
+TopoGPT3-specific recorder, panels, data and computation graph were adapted
+here.
 
 **Open [index.html](index.html) in a current browser.** It is a single offline
 file that includes the viewer, fonts, shaders, recordings and weight samples.
@@ -27,8 +29,12 @@ one JSON + FP16 binary recording per prompt (`fox`, `sky`, `france`,
 
 ## Differences from the reference project
 
-The architecture-specific panels were retargeted to TopoGPT3: grouped-query
-attention with a sliding window, a QuaternionTorusBrain shared expert, a
-gravity router and SwiGLU routed experts. The reference project's tests assert
-Qwen4-specific tensors and recordings, so they were removed from this copy;
-the TopoGPT3 repository's own test suite covers the model.
+The architecture-specific panels and the expanded-layer graph were retargeted
+to TopoGPT3: grouped-query attention with RoPE, a learnable temperature and a
+sliding window; RMSNorm before each sub-block; a QuaternionTorusBrain shared
+expert (spectral autoencoder, torus assignment, spectral layers, quaternion
+message passing and readout); a linear router with top-2 renormalization; and
+four routed SwiGLU experts whose output is added to the shared output. The
+reference project's tests assert its original model's tensors and recordings,
+so they were removed from this copy; the TopoGPT3 repository's own test suite
+covers the model.

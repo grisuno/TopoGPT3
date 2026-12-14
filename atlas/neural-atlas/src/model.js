@@ -202,15 +202,17 @@ export const sum = nums => nums.reduce((a, b) => a + b, 0)
 export const count = (group, prefix = '') =>
   sum(Object.entries(shapes[group]).map(([key, dims]) => (key.startsWith(prefix) ? product(dims) : 0)))
 export const stats = (() => {
-  const expert = D * WIDTH * 3
+  const counts = shapes.counts
+  const expert = counts.expert
   const routed = N * E * expert
-  const router = product(shapes.brain['topo_brain.router'])
+  const router = counts.router_per_layer
   const routers = N * router
-  const shared = N * (count('brain') - router)
-  const attention = N * count('attention')
-  const tokens = D * VOCAB * 2
-  const memory = product(shapes.bookends['memory_tokens'])
-  const core = routed + shared + routers + attention + tokens + memory
+  const shared = N * counts.shared_per_layer
+  const norms = N * counts.norm_per_layer + counts.final_norm
+  const attention = N * counts.attention_per_layer
+  const tokens = counts.embed
+  const memory = counts.memory
+  const core = routed + shared + routers + norms + attention + tokens + memory
   const total = core
   const routedUsed = N * K * expert
   return {
@@ -219,6 +221,7 @@ export const stats = (() => {
     routedUsed,
     shared,
     routers,
+    norms,
     attention,
     tokens,
     memory,
@@ -240,7 +243,7 @@ export { shapes }
 // previous recording. No imported field is ever interpreted as code.
 export function installRecording(data) {
   const invalid = () => {
-    throw new Error('Choose a compatible Neural Atlas .qwen.json recording.')
+    throw new Error('Choose a compatible Neural Atlas recording.')
   }
   const integer = (x, max) => Number.isInteger(x) && x >= 0 && x < max
   const string = (s, max) => typeof s === 'string' && s.length <= max

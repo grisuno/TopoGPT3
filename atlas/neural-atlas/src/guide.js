@@ -3,7 +3,7 @@ import { esc, clean, parts, pct, D, N, E, K, HEADS, KV_HEADS, WIDTH } from './mo
 import { go } from './probes.js'
 const sources = [
   ['TopoGPT3 repository', 'https://github.com/grisuno/TopoGPT3'],
-  ['Atlas viewer', 'https://github.com/sashasaw/qwen-atlas'],
+  ['Neural Atlas by sashasaw', 'https://github.com/sashasaw/qwen-atlas'],
 ]
 export const links = sources
   .map(
@@ -27,7 +27,7 @@ export function aboutPanel() {
     </section>
     <section class="sub-section"><h3>How to read the drawing</h3>
       <p>The model view shows ${N} decoder sheets between the embedding and the LM head. Each sheet has ${D} cells. Brightness reflects activation magnitude on that sheet. Decoder sheets show the attention input, switching to the expert input when that stage is active.</p>
-      <p>Layer view uses samples of weights and activations. The curved paths illustrate data flow. The pulse marks playback progress. For exact shapes and connections, open Matrix flow. For relative size, choose Parameters.</p>
+      <p>Layer view follows one block’s computation graph: RMSNorm, grouped-query attention with RoPE and the sliding window, the shared torus expert, the router and the routed experts, with the two residual skips. Textures are samples of weights and activations; the pulse marks playback progress. For tensor shapes, open Matrix flow. For relative size, choose Parameters.</p>
       <p>“Next token” previews the highest-scoring continuation. Before the last prompt token, the supplied text determines the next input. After that, the highest-scoring token is appended at each step.</p>
     </section>
     <div class="sub-section"><h3>Sources</h3><p class="fine">Recorded from the TG3W weights with the GPT-2 byte-pair tokenizer.</p><div class="source-links">${links}</div></div>

@@ -59,13 +59,13 @@ export function mathPanel({ pass, frame, ex, layer }, opt) {
       note: 'The router score was rounded separately. Small differences from the replayed sum are expected.',
     },
     shared: {
-      title: 'Shared gate · L' + two(layer),
+      title: 'Torus angle projection · L' + two(layer),
       input: 'Expert input',
-      label: 'Gate',
-      score: pct(info.shared),
-      text: `The shared expert has one gate. Apply sigmoid to the dot product to get a fraction between 0 and 1. Here sigmoid(${signed(total, 4)}) ≈ <b>${pct(1 / (1 + Math.exp(-total)))}</b>.`,
-      reference: miniStat('Recorded gate', pct(info.shared), 'var(--gold)'),
-      note: 'The shared gate controls a separate path and is independent of the softmax over the ${K} routed experts.',
+      label: 'Angle row 0',
+      score: total.toFixed(4),
+      text: `Multiply the expert input by the first row of the torus angle projection. The sum ${signed(total, 4)} is one raw coordinate; tanh maps it into the torus angle range.`,
+      reference: miniStat('Projected coordinate', signed(total, 4), 'var(--gold)'),
+      note: 'The shared torus expert runs for every token. Its output is added to the routed expert mix; there is no sigmoid gate.',
     },
   }
   const spec = descriptions[kind]

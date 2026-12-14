@@ -1,5 +1,22 @@
 import { Vector3 } from 'three'
-import { clamp, clean, count, layerName, N, num, pct, short, two, D, E, K, HEADS, KV_HEADS, WIDTH, SHARED } from './model.js'
+import {
+  clamp,
+  clean,
+  count,
+  layerName,
+  N,
+  num,
+  pct,
+  short,
+  two,
+  D,
+  E,
+  K,
+  HEADS,
+  KV_HEADS,
+  WIDTH,
+  SHARED,
+} from './model.js'
 import { mix, windowed } from './unfold.js'
 import { titleFor } from './network.js'
 import { icon } from './icons.js'
@@ -128,7 +145,8 @@ export class Labels {
       const items = [...graph.labels].sort((a, b) => Number(!!b.token) - Number(!!a.token))
       for (const item of items) {
         const { target, element: el, side } = item
-        const omit = inner && narrow && ['mix', 'moeMix', 'attnOut', 'shared', 'collect'].includes(target.id)
+        const omit =
+          inner && narrow && ['mix', 'moeMix', 'attnOut', 'router', 'merge', 'collect'].includes(target.id)
         if (opacity < 0.015 || omit) {
           el.hidden = true
           continue
@@ -203,19 +221,14 @@ export function explain(id, pass, layer, example) {
     }
   }
   const info = pass.layers[layer - 1]
-  if (id.startsWith('expert-') || id === 'shared') {
-    const shared = id === 'shared'
+  if (id.startsWith('expert-')) {
     const rank = Number(id.slice(7))
     return {
       eyebrow: 'Layer ' + two(layer),
       meta: short(3 * WIDTH * D) + ' weights',
-      title: shared ? 'Shared expert' : titleFor(id, pass, layer),
-      body: shared
-        ? 'This network runs for every token. Its own gate decides how much of the result to add.'
-        : `One of ${K} small networks chosen for ${token}. It expands features through two projections, then sends a weighted update back.`,
-      stat: shared
-        ? 'Shared gate · ' + pct(info.shared)
-        : `Rank ${rank + 1} of ${K} · ${pct(info.scores[rank])} of the routed mix`,
+      title: titleFor(id, pass, layer),
+      body: `One of ${K} small networks chosen for ${token}. It expands features through two projections, then sends a weighted update back.`,
+      stat: `Rank ${rank + 1} of ${K} · ${pct(info.scores[rank])} of the routed mix`,
     }
   }
   const descriptions = {
@@ -240,33 +253,76 @@ export function explain(id, pass, layer, example) {
       `${N} spectral layers · ${E} experts each`,
     ],
     mix: [
-      'The token’s running state is normalized before attention. The attention result is added back to it.',
+      'The residual stream enters the block. Each sub-block reads a normalized copy and adds its result back here.',
+      `${D} numbers`,
+    ],
+    norm1: [
+      'Normalizes the residual stream before attention. The attention result is added back to the unnormalized stream.',
       `${D} numbers → ${D} numbers`,
     ],
     'projection-0': [
       'Builds the queries that ask which earlier tokens matter.',
       `${HEADS} queries of width ${D / HEADS}`,
     ],
-    'projection-1': ['Gives this position a searchable key so future tokens can find it.', `${KV_HEADS} keys of width ${D / HEADS}`],
-    'projection-2': ['Stores information from this token for later positions to read.', `${KV_HEADS} values of width ${D / HEADS}`],
+    'projection-1': [
+      'Gives this position a searchable key so future tokens can find it.',
+      `${KV_HEADS} keys of width ${D / HEADS}`,
+    ],
+    'projection-2': [
+      'Stores information from this token for later positions to read.',
+      `${KV_HEADS} values of width ${D / HEADS}`,
+    ],
+    rope: [
+      'Rotates query/key pairs by absolute position before the scores are computed. It has no learned weights.',
+      `${D / HEADS} coordinates per head`,
+    ],
     memory: [
-      'Compares queries with cached keys, then blends the matching values. Each head can focus on different tokens.',
+      'Causal sliding-window attention: a query at p sees k only if k ≤ p and p − k < 128. A learnable temperature scales the queries; 8 query heads share 2 key/value heads.',
       `${HEADS} heads · ${pass.index + 1} visible positions`,
     ],
     attnOut: [
       'Combines the heads and brings their answer back to the residual width.',
       `${D} → ${D} numbers`,
     ],
-    moeMix: [
-      'Normalizes the updated residual stream. The result goes to the torus brain, the router and the active experts.',
+    add1: [
+      'Adds the attention output back to the residual stream. This is the first of two residual updates in the block.',
       `${D} numbers`,
     ],
+    moeMix: ['Normalizes the updated residual stream before the mixture of experts.', `${D} numbers`],
     router: [
-      `Scores ${E} small networks for ${token}. The top ${K} share the work, while one shared torus expert always runs.`,
+      `A ${E}-way linear router scores ${token}. Softmax gives the probabilities; the top ${K} are kept and renormalized to 100%.`,
       `Expert #${info.ids[0]} leads at ${pct(info.scores[0])}`,
     ],
+    spectralEnc: [
+      'The shared expert filters the hidden state in the Fourier domain and compresses it to a 128-value latent. Decoder reconstruction is an auxiliary loss.',
+      `${D} → 128 numbers`,
+    ],
+    torusProj: [
+      'Projects the token onto two torus angles, squashed with tanh to the [−π, π] range.',
+      'φ₁ · φ₂',
+    ],
+    assign: [
+      'Soft-assigns the token to the 8 torus nodes using circular distances at temperature 0.3. Node features mix learned embeddings with the token itself.',
+      '8 node weights',
+    ],
+    torusGrid: [
+      'The 8 nodes form a 2 × 4 torus grid, filtered by quaternion spectral layers in the Fourier domain.',
+      '2 radial × 4 angular',
+    ],
+    message: [
+      'Every torus edge rotates its source quaternion by a learned edge quaternion, then scatters the messages into the destination node.',
+      '4 edge types',
+    ],
+    pool: [
+      'Pools the 8 nodes with the assignment weights and reads out through 256 → 512 → 256.',
+      `${D} numbers`,
+    ],
+    merge: [
+      `Adds the shared torus answer to the weighted sum of the ${K} routed experts.`,
+      `Shared ${pct(info.shared)} of the update`,
+    ],
     collect: [
-      `Adds together the ${K} weighted expert answers and the shared torus answer, then writes the result back to the residual stream.`,
+      'Adds the combined expert output back to the residual stream. This is the second residual update; the block output goes to the next layer.',
       layer === N ? 'Next · Final readout' : 'Next · Layer ' + two(layer + 1),
     ],
   }
@@ -309,7 +365,8 @@ export class HoverLabel {
     const id = this.id === 'stack' && v.current ? 'layer-' + v.current : this.id
     const expanded = v.detail && id === 'layer-' + v.focus
     const primary = expanded ? v.detail.byId.get('mix') : v.model.byId.get(id)
-    const part = primary || (id === 'stack' ? v.model.byId.get('layer-' + Math.ceil(N / 2)) : v.detail?.byId.get(id))
+    const part =
+      primary || (id === 'stack' ? v.model.byId.get('layer-' + Math.ceil(N / 2)) : v.detail?.byId.get(id))
     if (!part) return this.hide()
     this.target = part
     const detail = explain(id, v.pass, v.focus, v.example)

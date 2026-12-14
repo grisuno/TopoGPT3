@@ -100,6 +100,21 @@ def main() -> int:
     tokenizer = BPETokenizer()
 
     # --- tensor inventory -------------------------------------------------
+    # Exact parameter counts, independent of the display shapes below (some
+    # entries concatenate quaternion components or show a single kernel).
+    layer0 = model.layers[0]
+    counts = {
+        "embed": model.token_embed.weight.numel(),
+        "final_norm": model.final_norm.weight.numel(),
+        "memory": model.memory_tokens.numel(),
+        "attention_per_layer": sum(p.numel() for p in layer0.attn.parameters()),
+        "shared_per_layer": sum(p.numel() for p in layer0.topo_brain.shared_expert.parameters()),
+        "router_per_layer": layer0.topo_brain.router.weight.numel(),
+        "norm_per_layer": sum(p.numel() for p in layer0.norm1.parameters())
+        + sum(p.numel() for p in layer0.norm2.parameters()),
+        "expert": sum(p.numel() for p in layer0.topo_brain.experts[0].parameters()),
+        "experts_per_layer": sum(p.numel() for p in layer0.topo_brain.experts.parameters()),
+    }
     shapes = {
         "bookends": {
             "embed_tokens": [VOCAB, D],
@@ -134,6 +149,7 @@ def main() -> int:
             "topo_brain.experts.up_proj": [WIDTH, D],
             "topo_brain.experts.down_proj": [D, WIDTH],
         },
+        "counts": counts,
     }
 
     # --- weight samples ---------------------------------------------------

@@ -1,22 +1,14 @@
 {
-  "name": "qwen-atlas",
+  "name": "topogpt3-neural-atlas",
   "version": "1.0.0",
-  "description": "Explore a real Qwen4 inference trace in Three.js",
+  "description": "Explore a real TopoGPT3 inference trace in Three.js",
   "type": "module",
   "private": true,
   "scripts": {
     "build": "node scripts/build.mjs",
     "dev": "node scripts/dev.mjs",
-    "live": ".venv/bin/python scripts/live.py",
-    "test": "node --test tests/*.test.mjs",
-    "test:browser": "node tests/browser.mjs",
-    "test:zoom": "node tests/zoom.mjs",
-    "test:fallback": "node tests/browser.mjs --fallback",
-    "test:webkit": "node tests/browser.mjs --webkit",
-    "test:live": "node tests/live.mjs",
-    "test:dev": "node tests/dev.mjs",
-    "format": "prettier --write src tests scripts/*.mjs",
-    "format:check": "prettier --check src tests scripts/*.mjs"
+    "format": "prettier --write src scripts/*.mjs",
+    "format:check": "prettier --check src scripts/*.mjs"
   },
   "engines": {
     "node": ">=20.19"

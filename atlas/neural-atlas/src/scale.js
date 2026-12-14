@@ -1,5 +1,20 @@
 import { icon } from './icons.js'
-import { stats as s, num, short, esc, clean, E, K, N, STAGES, two, D, WIDTH } from './model.js'
+import {
+  stats as s,
+  num,
+  short,
+  esc,
+  clean,
+  E,
+  K,
+  N,
+  STAGES,
+  two,
+  D,
+  WIDTH,
+  HEADS,
+  KV_HEADS,
+} from './model.js'
 
 const specs = {
   routed: [
@@ -22,8 +37,8 @@ const specs = {
     'Embedding & head',
     s.tokens,
     '#ffbd70',
-    `The input table fetches one ${D}-value vector per token ID. The output head reuses the same table (weight tying). This group counts the table twice, as the viewer does for input and output.`,
-    `2 × ${num(50257)} × ${D}`,
+    `The input table fetches one ${D}-value vector per token ID. The output head reuses the same table (weight tying), so the ${num(50257)} rows are counted once.`,
+    `${num(50257)} × ${D}`,
     'embed_tokens',
   ],
   mixers: [
@@ -41,6 +56,14 @@ const specs = {
     `Each layer scores ${E} experts with a dot product per expert. Taking the ${K} best scores makes the expert bank sparse in use.`,
     `${N} × ${E} × ${D}`,
     'topo_brain.router',
+  ],
+  norms: [
+    'Norms',
+    s.norms,
+    '#8fd6ff',
+    `Two RMSNorm per decoder layer, before attention and before the mixture of experts, plus the final norm before the output head.`,
+    `${N} × 2 × ${D} + ${D}`,
+    'norm1.weight',
   ],
   memory_tokens: [
     'Memory tokens',
@@ -87,7 +110,13 @@ export function scaleView(root, { read, seek, navigate, open }) {
                 ${layers}
               </div>
             </div>
-            <div class="map-minor" style="height:${(1 - s.routed / t) * 100}%">${rows.filter(([k]) => k !== 'routed').map(([k, [name, v, c]]) => `<button style="flex:${v};--mass:${c}" data-category="${k}" title="${name} · ${num(v)}" aria-label="${name}"></button>`).join('')}</div>
+            <div class="map-minor" style="height:${(1 - s.routed / t) * 100}%">${rows
+              .filter(([k]) => k !== 'routed')
+              .map(
+                ([k, [name, v, c]]) =>
+                  `<button style="flex:${v};--mass:${c}" data-category="${k}" title="${name} · ${num(v)}" aria-label="${name}"></button>`,
+              )
+              .join('')}</div>
           </div>
           <div class="map-caption">
             <span><i></i>1 tile = 1 layer <b>·</b> ${num(s.routed / N)} routed weights</span>
@@ -126,8 +155,8 @@ export function scaleView(root, { read, seek, navigate, open }) {
         <p>${num(t)} values × ${bits} bits ÷ 8. This ideal estimate excludes caches and runtime memory. The local TopoGPT3 weights are stored as 32-bit floats.</p>
       </section>
       <div class="scale-questions">
-        <details><summary>How is TopoGPT3 organized?</summary><p>${N} decoder layers. Each layer has grouped-query attention with ${8} query heads and 2 key/value heads of width 32, followed by a QuaternionTorusBrain shared expert and ${E} routed SwiGLU experts. A router selects ${K} of them per token.</p></details>
-        <details><summary>Why count the embedding twice?</summary><p>The input embedding and the output head are tied: they are one matrix. The viewer counts it once as the input table and once as the vocabulary projection, matching the two roles it plays in a forward pass.</p></details>
+        <details><summary>How is TopoGPT3 organized?</summary><p>${N} decoder layers. Each layer has grouped-query attention with ${HEADS} query heads and ${KV_HEADS} key/value heads of width ${D / HEADS}, followed by a QuaternionTorusBrain shared expert and ${E} routed SwiGLU experts. A router selects ${K} of them per token.</p></details>
+        <details><summary>Why is the output head not counted separately?</summary><p>The input embedding and the output head are tied: they are one matrix. It is counted once, as the vocabulary table that serves both roles in a forward pass.</p></details>
       </div>
     </div>`
     const canvases = root.querySelectorAll('.layer-tile canvas')

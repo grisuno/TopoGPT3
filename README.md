@@ -125,6 +125,17 @@ writes `config.json`, `shapes.json`, weight crops and four token recordings in
 the viewer's data format. The viewer source is under
 [`atlas/neural-atlas/`](atlas/neural-atlas/).
 
+#### Credits
+
+The visualization is a port of
+[Neural Atlas](https://github.com/sashasaw/qwen-atlas/) by
+[sashasaw](https://github.com/sashasaw). Thank you for building and sharing such
+a beautiful tool: the Three.js/WebGL scene, the viewer UI, the unfolding
+interaction and the recording format all come from that project. The
+TopoGPT3-specific recorder, panels, data and computation graph were adapted for
+this repository. This repository is AGPL-3.0 (see [`LICENSE`](LICENSE)); check
+the upstream repository for Neural Atlas's own license terms.
+
 ## Topo J-Lens
 
 The Jacobian lens transports intermediate residual-stream activations into

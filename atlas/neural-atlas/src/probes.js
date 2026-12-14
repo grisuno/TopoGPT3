@@ -12,6 +12,8 @@ import {
   vectorFor,
   sum,
   VOCAB,
+  D,
+  N,
 } from './model.js'
 
 export const signed = (n, d = 5) => (n < 0 ? '−' : '+') + Math.abs(n).toFixed(d)

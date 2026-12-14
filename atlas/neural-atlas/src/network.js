@@ -12,7 +12,7 @@ export const palette = {
   gold: '#ffc36b',
   amber: '#ff9e54',
 }
-const { mint, cyan, blue, indigo, violet, pink, gold } = palette
+const { mint, cyan, blue, indigo, violet, pink, gold, amber } = palette
 
 export function rgb(hex) {
   const n = parseInt(hex.slice(1), 16)
@@ -43,6 +43,20 @@ export const kinds = {
 }
 export function layerTint(n) {
   return blend(kinds.spectral.from, kinds.spectral.to, N > 1 ? (n - 1) / (N - 1) : 0)
+}
+
+// RoPE is parameter-free: this texture is the cosine/sine rotation pattern,
+// not a weight crop.
+function ropePattern(p) {
+  const rows = p.rows ?? 36,
+    cols = p.cols ?? 20
+  const out = new Float32Array(rows * cols)
+  for (let r = 0; r < rows; r++)
+    for (let c = 0; c < cols; c++) {
+      const theta = ((c + 0.5) / cols) * Math.PI
+      out[r * cols + c] = Math.cos(((r + 0.5) / rows) * Math.PI * 2 + theta)
+    }
+  return out
 }
 
 export function makeNetwork(mode, layer = 1) {
@@ -212,81 +226,133 @@ export function makeNetwork(mode, layer = 1) {
     label(layers[Math.min(1, N - 1)], kinds.spectral.name, '× ' + N, -1, { length: 34 })
     label(end, 'Next token', '', -1, { token: 'output', length: 40 })
   } else {
-    const inMix = plate('mix', -10.3, 0, 0, 4.55, 1.7, mint, {
-      t: 0,
+    // One TopoGPT2Layer, in execution order:
+    //   x + attn(norm1(x)); x + brain(norm2(x))
+    //   brain = shared torus expert + top-2 routed SwiGLU experts
+    const inMix = plate('mix', -10.3, 0, 0, 4.55, 1.7, mint, { t: 0, src: 'residual' })
+    const norm1 = plate('norm1', -8.55, 0, 0, 3.85, 1.45, mint, {
+      t: 0.07,
       src: 'norm1.weight',
     })
     const projections = []
     const kindsName = ['q_proj', 'k_proj', 'v_proj']
-    const heights = [2.23, 0, -2.23]
+    const heights = [1.8, 0, -1.8]
     for (const [i, kind] of kindsName.entries()) {
-      const p = plate('projection-' + i, -7.26, heights[i], 0, 1.64, 2.2, cyan, {
+      const p = plate('projection-' + i, -6.55, heights[i], i === 1 ? -0.12 : 0.15, 1.3, 1.45, cyan, {
         rows: 14,
-        t: 0.17,
+        t: 0.13 + 0.01 * i,
         src: 'attn.' + kind,
       })
       projections.push(p)
-      bundle(inMix, p, 62, { spread: 0.22, alpha: 0.25 })
+      bundle(norm1, p, 40, { spread: 0.2, alpha: 0.25 })
     }
-    const attn = plate('memory', -4.15, 0, 0, 5.5, 2.13, blue, { t: 0.32, src: 'attention' })
-    const attnExit = plate('attnOut', -2.02, 0, 0, 4.9, 1.86, indigo, {
-      t: 0.41,
+    const rope = plate('rope', -4.9, 0.95, 0, 1.8, 1.15, indigo, { t: 0.2, src: 'rope' })
+    bundle(projections[0], rope, 28, { alpha: 0.26 })
+    bundle(projections[1], rope, 28, { alpha: 0.26 })
+    const attn = plate('memory', -3.15, 0, 0, 5.0, 2.05, blue, { t: 0.28, src: 'attention' })
+    bundle(rope, attn, 50, { alpha: 0.26 })
+    bundle(projections[2], attn, 40, { alpha: 0.26 })
+    const attnExit = plate('attnOut', -1.3, 0, 0, 4.0, 1.75, indigo, {
+      t: 0.38,
       src: 'attn.o_proj',
     })
-    projections.forEach(p => bundle(p, attn, 55, { alpha: 0.26 }))
-    bundle(attn, attnExit, 130, { cross: 0.29, alpha: 0.22 })
-    const mix = plate('moeMix', 0.33, 0, 0, 4.92, 1.7, indigo, { t: 0.51, src: 'norm2.weight' })
-    const gate = plate('router', 2.75, 0, 0, 4.5, 2.98, violet, {
-      t: 0.64,
+    bundle(attn, attnExit, 120, { cross: 0.29, alpha: 0.22 })
+    const add1 = plate('add1', 0.45, 0, 0, 3.75, 1.35, violet, { t: 0.45, src: 'residual-add' })
+    bundle(attnExit, add1, 90, { alpha: 0.28 })
+    const mix = plate('moeMix', 2.05, 0, 0, 3.75, 1.45, violet, { t: 0.52, src: 'norm2.weight' })
+    bundle(add1, mix, 90, { alpha: 0.3, cross: 0.52 })
+    const gate = plate('router', 3.75, 2.3, -0.2, 2.0, 1.7, violet, {
+      t: 0.6,
       src: 'router',
       rows: 16,
       cols: 16,
     })
-    bundle(attnExit, mix, 98, { alpha: 0.3, cross: 0.52 })
-    bundle(mix, gate, 98, { alpha: 0.25, cross: 0.42 })
-    const collect = plate('collect', 10.3, 0, 0, 4.7, 1.9, gold, { t: 1, src: 'outputMix' })
+    bundle(mix, gate, 40, { alpha: 0.25, cross: 0.42 })
+
+    // Shared expert: SpectralAutoencoder -> torus angles -> node assignment
+    // -> torus spectral layers -> quaternion message passing -> readout.
+    const spectral = plate('spectralEnc', 3.45, -2.1, 0.22, 1.7, 1.3, gold, {
+      t: 0.58,
+      src: 'topo_brain.shared_expert.spectral_ae.enc_proj',
+    })
+    const angles = plate('torusProj', 4.75, -2.7, -0.16, 1.55, 1.25, gold, {
+      t: 0.64,
+      src: 'topo_brain.shared_expert.torus_proj.2',
+    })
+    const assign = plate('assign', 6.0, -3.2, 0.2, 1.45, 1.25, amber, {
+      t: 0.7,
+      src: 'topo_brain.shared_expert.node_embed',
+    })
+    const torus = plate('torusGrid', 7.15, -3.65, -0.12, 1.45, 1.25, amber, {
+      t: 0.76,
+      src: 'topo_brain.shared_expert.spectral_ae.torus_spectral.0',
+    })
+    const message = plate('message', 8.25, -3.1, 0.16, 1.45, 1.25, pink, {
+      t: 0.82,
+      src: 'topo_brain.shared_expert.node_net',
+    })
+    const pool = plate('pool', 9.1, -2.15, -0.1, 1.6, 1.35, pink, {
+      t: 0.88,
+      src: 'topo_brain.shared_expert.readout.0',
+    })
+    bundle(mix, spectral, 40, { alpha: 0.25 })
+    bundle(spectral, angles, 24, { alpha: 0.27 })
+    bundle(angles, assign, 20, { alpha: 0.27 })
+    bundle(assign, torus, 20, { alpha: 0.27 })
+    bundle(torus, message, 20, { alpha: 0.27 })
+    bundle(message, pool, 20, { alpha: 0.27 })
+
+    // Routed experts: four SwiGLU blocks, top-2 selected by the router.
+    const merge = plate('merge', 9.5, 0, 0, 3.8, 1.45, gold, { t: 0.92, src: 'moe' })
+    bundle(pool, merge, 35, { alpha: 0.24 })
+    bundle(gate, merge, 22, { alpha: 0.16 })
     const experts = []
-    const bank = E + 1
-    for (let i = 0; i < bank; i++) {
-      const shared = i === E
+    for (let i = 0; i < E; i++) {
       const col = i % 2,
         row = Math.floor(i / 2)
-      const x = shared ? 6.67 : col ? 7.69 : 5.7
-      const y = shared ? -3.31 : (1.35 - row) * 1.9
-      const z = shared ? 0 : col ? -0.38 : 0.38
-      const color = shared ? gold : blend(violet, pink, E > 1 ? i / (E - 1) : 0)
-      const id = shared ? 'shared' : 'expert-' + i
-      const pre = shared ? 'topo_brain.shared_expert.readout.' : 'topo_brain.experts.'
-      const keys = shared ? ['0', '2'] : ['gate_proj', 'up_proj', 'down_proj']
+      const x = 5.35 + i * 0.92
+      const y = 3.5 + (col ? 0.1 : -0.1)
+      const z = col ? -0.32 : 0.32
+      const color = blend(violet, pink, E > 1 ? i / (E - 1) : 0)
+      const keys = ['gate_proj', 'up_proj', 'down_proj']
       const sheets = keys.map((key, j) =>
-        plate(id, x + (j - 1) * 0.27, y, z, 1.04, 1.37, color, {
+        plate('expert-' + i, x + (j - 1) * 0.24, y, z + (j - 1) * 0.06, 0.92, 1.12, color, {
           expert: i,
           rows: 9,
           cols: 9,
-          opacity: j === keys.length - 1 ? 1 : 0.73,
-          t: 0.74 + 0.06 * j,
-          src: pre + key,
+          opacity: j === 2 ? 1 : 0.73,
+          t: 0.68 + 0.05 * j,
+          src: 'topo_brain.experts.' + key,
         }),
       )
-      const source = shared ? mix : gate
-      experts.push(sheets[1] ?? sheets[0])
+      experts.push(sheets[1])
       for (const input of sheets.slice(0, 2)) {
-        bundle(source, input, 11, { alpha: 0.25, spread: 0.17 })
-        if (sheets[2]) bundle(input, sheets[2], 6, { alpha: 0.27 })
+        bundle(mix, input, 12, { alpha: 0.23, spread: 0.17 })
+        bundle(gate, input, 6, { alpha: 0.12, spread: 0.2 })
       }
-      bundle(sheets.at(-1), collect, 21, { alpha: 0.24 })
+      bundle(sheets[0], sheets[2], 7, { alpha: 0.26 })
+      bundle(sheets[1], sheets[2], 7, { alpha: 0.26 })
+      bundle(sheets[2], merge, 20, { alpha: 0.24 })
     }
-    bypass(inMix, mix, -1, 4, cyan, 4.7)
-    bypass(mix, collect, 1, 4, violet, 4.85)
-    label(inMix, 'Pre-attention norm', '', -1, { length: 43 })
-    label(projections[0], 'Q · K · V', '', 1)
-    label(attn, 'Sliding window', '', -1, { length: 62 })
-    label(attnExit, 'Projection', '', 1)
-    label(mix, 'Pre-brain norm', '', -1)
-    label(gate, 'Router', '', 1)
-    label(experts[0], 'Experts', '× ' + E, 1, { x: 6.55, length: 67 })
-    label(experts[E], 'Shared torus', '', -1)
-    label(collect, 'Merge', '', -1)
+    const out = plate('collect', 10.3, 0, 0, 4.55, 1.7, gold, { t: 1, src: 'outputMix' })
+    bundle(merge, out, 90, { alpha: 0.3 })
+    // Exactly one residual stream: skip connections around each sub-block.
+    bypass(inMix, add1, -1, 2, mint, 4.15)
+    bypass(add1, out, -1, 2, violet, 4.75)
+
+    label(norm1, 'RMSNorm 1', '', -1, { length: 34 })
+    label(projections[0], 'Q · K · V', HEADS + ' · ' + KV_HEADS + ' · ' + KV_HEADS, 1, { length: 40 })
+    label(rope, 'RoPE', '', 1, { length: 32 })
+    label(attn, 'Sliding window', 'W = 128', -1, { length: 60 })
+    label(attnExit, 'o_proj', '', 1, { length: 32 })
+    label(add1, 'Residual add', '', -1, { length: 36 })
+    label(mix, 'RMSNorm 2', '', 1, { length: 34 })
+    label(gate, 'Router', 'top-2', 1, { length: 34 })
+    label(experts[0], 'Experts', '× ' + E, 1, { x: 8, length: 52 })
+    label(spectral, 'Spectral AE', '256→128', -1, { x: 2.9, length: 40 })
+    label(pool, 'Torus readout', '256→512→256', -1, { x: 9.6, length: 44 })
+    label(merge, 'Shared + routed', '', -1, { length: 40 })
+    label(out, 'Residual out', '', 1, { length: 34 })
   }
   return { nodes, plates, cables, labels, dots, mode, layer }
 }
@@ -300,16 +366,25 @@ export function titleFor(id, pass, layer) {
     stack: 'Explore the decoder',
     embed: 'Token embedding',
     output: 'Language model head',
-    mix: 'Pre-attention norm',
+    mix: 'Residual stream',
+    norm1: 'Pre-attention norm',
     'projection-0': 'Query projection',
     'projection-1': 'Key projection',
     'projection-2': 'Value projection',
+    rope: 'Rotary position encoding',
     memory: 'Sliding-window attention',
     attnOut: 'Attention output',
+    add1: 'Residual add',
     moeMix: 'Pre-brain norm',
-    router: 'Gravity router',
-    shared: 'Shared torus expert',
-    collect: 'Weighted sum',
+    router: 'Expert router',
+    spectralEnc: 'Spectral encoder',
+    torusProj: 'Torus angles',
+    assign: 'Node assignment',
+    torusGrid: 'Torus spectral layers',
+    message: 'Message passing',
+    pool: 'Torus readout',
+    merge: 'Expert merge',
+    collect: 'Residual output',
   }[id]
 }
 
@@ -317,21 +392,21 @@ export function surfaceData(p, pass, layer) {
   const info = pass.layers[(p.layer ?? layer) - 1]
   if (p.expert != null) {
     const samples = expertSamples(info, p.expert)
-    return p.src.endsWith('down_proj') || p.src.endsWith('readout.2')
-      ? samples.down
-      : p.src.endsWith('up_proj') || p.src.endsWith('readout.0')
-        ? samples.up
-        : samples.gate
+    return p.src.endsWith('down_proj') ? samples.down : p.src.endsWith('up_proj') ? samples.up : samples.gate
   }
   switch (p.src) {
     case 'embed':
       return pass.embed
-    case 'ple':
-      return pass.ple
     case 'output':
       return pass.output
     case 'layer':
       return p.expertInput ? info.moe : info.attention
+    case 'residual':
+      return pass.embed
+    case 'residual-add':
+      return info.attention
+    case 'rope':
+      return ropePattern(p)
     case 'attention':
       return info.memory
     case 'outputMix':

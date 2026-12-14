@@ -335,14 +335,14 @@ main {
 .title-row {
   gap: 11px;
 }
-.qwen-logo {
+.atlas-logo {
   width: 1.05em;
   height: 1.05em;
   flex: none;
   margin-right: 0.32em;
   font-size: clamp(26px, 2.25vw, 39px);
 }
-.is-layer .qwen-logo {
+.is-layer .atlas-logo {
   font-size: 19px;
 }
 h1 {

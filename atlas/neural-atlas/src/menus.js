@@ -1,4 +1,3 @@
-import { liveKey } from './recordings.js'
 import { icon } from './icons.js'
 import { examples, esc, NAMES, two, N, A, sparse, FINAL, STAGES } from './model.js'
 
@@ -54,7 +53,7 @@ export function attachMenus({ state, playing, read, choose, seek, record, join }
             ),
           )
           .join('')
-        body += `<button class="record-link" data-val="local-record">${liveKey() ? 'Record a prompt' : 'Local recordings'} ${icon(liveKey() ? 'Activity' : 'FileText', 15)}</button>`
+        body += `<button class="record-link" data-val="local-record">Recordings ${icon('FileText', 15)}</button>`
         break
       case 'speeds':
         title = 'Playback speed'

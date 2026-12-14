@@ -11,6 +11,7 @@ import {
   clean,
   clamp,
   E,
+  K,
   D,
   WIDTH,
   SHARED,
@@ -33,17 +34,20 @@ const catalog = {
     'Memory tokens',
     'Learned latent slots prepended to each segment by the long-context path. They carry a compressed summary of earlier segments.',
   ],
-  'final_norm.weight': ['Final norm', 'RMS scale applied after the last decoder layer, before the vocabulary projection.'],
-  'norm1.weight': ['Pre-attention norm', 'RMS scale applied before the attention block. Each layer has its own.'],
+  'final_norm.weight': [
+    'Final norm',
+    'RMS scale applied after the last decoder layer, before the vocabulary projection.',
+  ],
+  'norm1.weight': [
+    'Pre-attention norm',
+    'RMS scale applied before the attention block. Each layer has its own.',
+  ],
   'norm2.weight': ['Pre-brain norm', 'RMS scale applied before the torus brain and the routed experts.'],
   'attn.q_proj': [
     'Query projection',
     `${HEADS} query heads of width ${D / HEADS}. Grouped-query attention shares ${KV_HEADS} key/value heads across them.`,
   ],
-  'attn.k_proj': [
-    'Key projection',
-    `${KV_HEADS} key heads describe the current position to future queries.`,
-  ],
+  'attn.k_proj': ['Key projection', `${KV_HEADS} key heads describe the current position to future queries.`],
   'attn.v_proj': [
     'Value projection',
     `${KV_HEADS} content vectors enter the cache for this position. The attention weights decide how much each query receives.`,
@@ -57,12 +61,12 @@ const catalog = {
     'A learned scalar that rescales queries before the softmax. Lower values sharpen the attention distribution.',
   ],
   'topo_brain.router': [
-    'Gravity router',
-    `Each row scores one of the ${E} routed experts. The ${'top-k'} logits pass through a softmax to determine their share of the routed output.`,
+    'Expert router',
+    `Each row scores one of the ${E} routed experts. Softmax gives the probabilities; the top ${K} are kept and renormalized to determine their share of the routed output.`,
   ],
   'topo_brain.shared_expert.torus_proj.2': [
-    'Shared gate',
-    'Projects the torus readout to four factors that weight the shared expert contribution.',
+    'Torus angle projection',
+    'Projects the hidden state to four coordinates. The first two become the torus angles after tanh; the others are unused.',
   ],
   'topo_brain.shared_expert.torus_proj.0': [
     'Torus input projection',
@@ -78,7 +82,7 @@ const catalog = {
   ],
   'topo_brain.shared_expert.readout.2': [
     'Torus readout down',
-    `Maps the ${SHARED} gated features back to the ${D}-value residual update.`,
+    `Maps the ${SHARED} readout features back to the ${D}-value residual update.`,
   ],
   'topo_brain.shared_expert.spectral_ae.enc_proj': [
     'Spectral encoder',
@@ -102,7 +106,7 @@ const catalog = {
   ],
   'topo_brain.experts.down_proj': [
     'Routed expert down',
-    `Map the ${WIDTH} gated values back to ${D}. The result is scaled by the expert’s routing weight.`,
+    `Map the ${WIDTH} hidden products back to ${D}. The result is scaled by the expert’s routing weight.`,
   ],
 }
 
@@ -152,7 +156,15 @@ export function matrixPanel({ pass, layer }, opt) {
         `<optgroup label="${label}">${keys.map(k => `<option value="${k}" ${k === key ? 'selected' : ''}>${describe(k)[0]}</option>`).join('')}</optgroup>`,
     )
     .join('')
-  const follow = embed ? 'embedVector' : output ? 'math' : isRouted ? 'experts' : key.startsWith('topo_brain.') ? 'shared' : 'attention'
+  const follow = embed
+    ? 'embedVector'
+    : output
+      ? 'math'
+      : isRouted
+        ? 'experts'
+        : key.startsWith('topo_brain.')
+          ? 'shared'
+          : 'attention'
   const jump = {
     embedVector: 'Read the token vector',
     math: 'Multiply a full row',
