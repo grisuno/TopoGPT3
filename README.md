@@ -133,8 +133,7 @@ The visualization is a port of
 a beautiful tool: the Three.js/WebGL scene, the viewer UI, the unfolding
 interaction and the recording format all come from that project. The
 TopoGPT3-specific recorder, panels, data and computation graph were adapted for
-this repository. This repository is AGPL-3.0 (see [`LICENSE`](LICENSE)); check
-the upstream repository for Neural Atlas's own license terms.
+this repository.
 
 ## Topo J-Lens
 
