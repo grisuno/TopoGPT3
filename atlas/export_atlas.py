@@ -403,6 +403,8 @@ def main() -> int:
     ap.add_argument("--steps", type=int, default=8)
     ap.add_argument("--no-trace", action="store_true")
     ap.add_argument("--template", default=str(REPO / "atlas" / "template.html"))
+    ap.add_argument("--three", default=str(REPO / "atlas" / "vendor" / "three.min.js"),
+                    help="Three.js UMD build inlined into the viewer")
     ap.add_argument("--out", default=str(REPO / "atlas" / "index.html"))
     ap.add_argument("--data-json", default=None,
                     help="optional JSON dump next to the HTML (debug)")
@@ -480,7 +482,15 @@ def main() -> int:
         raise SystemExit(f"{args.template}: falta el marcador {marker}")
     # `<\/` es JSON valido y evita cerrar el <script> si un token contiene "</".
     inline = payload.replace("</", "<\\/")
-    Path(args.out).write_text(template.replace(marker, inline), encoding="utf-8")
+    html = template.replace(marker, inline)
+    three = Path(args.three)
+    if three.exists():
+        lib = three.read_text(encoding="utf-8").replace("</script>", "<\\/script>")
+        html = html.replace("__THREE_JS__", lib)
+        print(f"[atlas] Three.js inline: {three} ({len(lib) / 1024:.0f} KiB)")
+    else:
+        html = html.replace("__THREE_JS__", "")
+    Path(args.out).write_text(html, encoding="utf-8")
     print(f"[atlas] escrito {args.out} "
           f"({Path(args.out).stat().st_size / 1024:.0f} KiB, "
           f"data {len(payload) / 1024:.0f} KiB)")

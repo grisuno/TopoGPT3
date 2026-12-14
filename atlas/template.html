@@ -50,7 +50,7 @@
   #params { cursor: crosshair; }
   .hidden { display: none !important; }
   #hint {
-    position: absolute; left: 14px; bottom: 14px; color: var(--dim);
+    position: absolute; left: 14px; bottom: 14px; z-index: 4; color: var(--dim);
     font-family: var(--mono); font-size: 11px; pointer-events: none;
     background: rgba(10,13,19,.55); padding: 4px 8px; border-radius: 6px;
     border: 1px solid transparent; max-width: 70%;
@@ -60,7 +60,7 @@
     position: absolute; left: 12px; right: 12px; bottom: 12px;
     display: flex; align-items: center; gap: 10px;
     background: rgba(16,20,29,.92); border: 1px solid var(--line);
-    border-radius: 10px; padding: 8px 10px; backdrop-filter: blur(6px);
+    border-radius: 10px; padding: 8px 10px; backdrop-filter: blur(6px); z-index: 5;
   }
   #timeline button {
     background: var(--panel2); color: var(--text); border: 1px solid var(--line);
@@ -183,6 +183,30 @@
   .pred-row .pv { color: var(--dim); text-align: right; }
   .pred-row.top .tk { color: var(--cyan); }
   .pred-row.top .pv { color: var(--text); }
+  #labels { position: absolute; inset: 0; pointer-events: none; overflow: hidden; z-index: 4; }
+  .lbl3d {
+    position: absolute; left: 0; top: 0; display: none; padding: 5px 8px;
+    border-radius: 6px; background: rgba(10,13,19,.72); border: 1px solid;
+    font-family: var(--mono); font-size: 11px; color: var(--text);
+    white-space: nowrap; will-change: transform; backdrop-filter: blur(3px);
+  }
+  .lbl3d b { font-weight: 600; }
+  .lbl3d span { color: var(--dim); margin-left: 6px; font-size: 10px; }
+  #tooltip {
+    position: absolute; left: 0; top: 0; display: none; pointer-events: none;
+    z-index: 6; max-width: 300px; padding: 7px 10px; border-radius: 8px;
+    background: rgba(12,16,24,.95); border: 1px solid var(--line);
+    font-family: var(--mono); font-size: 11px; color: var(--text);
+    box-shadow: 0 14px 40px rgba(0,0,0,.5);
+  }
+  #tooltip .tt-sub { color: var(--dim); font-size: 10px; margin-top: 3px; }
+  #legend {
+    position: absolute; top: 12px; left: 14px; z-index: 4; display: flex; gap: 12px;
+    font-family: var(--mono); font-size: 10px; color: var(--dim);
+    pointer-events: none;
+  }
+  #legend span { display: flex; align-items: center; gap: 5px; }
+  #legend i { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
   #guide {
     position: fixed; inset: 0; background: rgba(5,7,11,.72); z-index: 10;
     display: flex; align-items: center; justify-content: center; padding: 24px;
@@ -225,6 +249,14 @@
   <section id="stage">
     <canvas id="scene"></canvas>
     <canvas id="params" class="hidden"></canvas>
+    <div id="labels"></div>
+    <div id="legend">
+      <span><i style="background:hsl(172,70%,55%)"></i>attention</span>
+      <span><i style="background:hsl(268,70%,60%)"></i>torus brain</span>
+      <span><i style="background:hsl(28,80%,58%)"></i>MoE</span>
+      <span><i style="background:hsl(320,70%,60%)"></i>expert 4</span>
+    </div>
+    <div id="tooltip"></div>
     <div id="hint"></div>
     <div id="timeline" class="hidden">
       <button id="play" title="Play / pause (Space)">▶</button>
@@ -282,6 +314,7 @@
   </div>
 </div>
 <script id="atlas-data" type="application/json">__ATLAS_DATA__</script>
+<script>__THREE_JS__</script>
 <script>
 "use strict";
 (() => {
@@ -342,45 +375,484 @@ const selTensor = () => {
 };
 
 // ---------------------------------------------------------------- 3D scene
+const stageEl = $("#stage");
 const canvas = $("#scene");
-const ctx = canvas.getContext("2d");
+const labelsEl = $("#labels");
+const tooltipEl = $("#tooltip");
 const paramCanvas = $("#params");
 const pctx = paramCanvas.getContext("2d");
-let CW = 0, CH = 0, DPR = 1;
-const FOCAL = 980;
+let CW = 1, CH = 1, DPR = 1;
+
+const renderer = new THREE.WebGLRenderer({
+  canvas, antialias: true, alpha: true, powerPreference: "high-performance",
+});
+renderer.setPixelRatio(Math.min(2, window.devicePixelRatio || 1));
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.15;
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x0a0d13, 0.00042);
+
+const camera = new THREE.PerspectiveCamera(38, 1, 1, 16000);
+const raycaster = new THREE.Raycaster();
+const pointer = new THREE.Vector2();
+const world = new THREE.Group();
+scene.add(world);
+
+scene.add(new THREE.AmbientLight(0x9fb4d8, 0.55));
+const keyLight = new THREE.DirectionalLight(0xffffff, 2.1);
+keyLight.position.set(-900, 1500, 1200);
+scene.add(keyLight);
+const rimLight = new THREE.DirectionalLight(0x5fd6ff, 1.5);
+rimLight.position.set(1000, -400, -1000);
+scene.add(rimLight);
+const fillLight = new THREE.PointLight(0xa78bfa, 1.4, 6000, 2);
+fillLight.position.set(500, 700, 900);
+scene.add(fillLight);
+
+const col = (h, s, l) => new THREE.Color().setHSL((h % 360) / 360, s / 100, l / 100);
+const hslCss = (h, s, l, a = 1) => `hsla(${h},${s}%,${l}%,${a})`;
+const rnd = (n) => {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x);
+};
+const EXPERT_HUES = [172, 268, 28, 320];
+
+function rr(g, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+}
+
+function makeCanvas(w, h) {
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(w));
+  c.height = Math.max(1, Math.round(h));
+  return c;
+}
+
+function glowTexture() {
+  const c = makeCanvas(128, 128);
+  const g = c.getContext("2d");
+  const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, "rgba(255,255,255,1)");
+  grad.addColorStop(0.35, "rgba(255,255,255,0.32)");
+  grad.addColorStop(1, "rgba(255,255,255,0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+const GLOW_TEX = glowTexture();
+
+// Star field + ground grid give the scene depth cues.
+(() => {
+  const n = 900;
+  const pos = new Float32Array(n * 3);
+  for (let i = 0; i < n; i++) {
+    pos[i * 3] = (rnd(i) - 0.5) * 9000;
+    pos[i * 3 + 1] = (rnd(i + 17) - 0.5) * 5000;
+    pos[i * 3 + 2] = (rnd(i + 31) - 0.5) * 9000;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+  const stars = new THREE.Points(geo, new THREE.PointsMaterial({
+    color: 0x7191b8, size: 2.4, transparent: true, opacity: 0.5,
+    sizeAttenuation: true, depthWrite: false,
+  }));
+  stars.name = "stars";
+  scene.add(stars);
+})();
+
+const grid = new THREE.GridHelper(7000, 40, 0x27384f, 0x121a26);
+grid.position.y = -380;
+grid.material.transparent = true;
+grid.material.opacity = 0.25;
+grid.material.depthWrite = false;
+scene.add(grid);
+
+// ---- camera: orbit + pan + smooth easing -------------------------------
+const cam = { yaw: -0.52, pitch: 0.42, dist: 1200, panX: 0, panY: 0 };
+const camT = { ...cam };
+const camTarget = new THREE.Vector3();
+
+function updateCamera(dt) {
+  const k = Math.min(1, dt * 10);
+  for (const key of Object.keys(cam)) cam[key] += (camT[key] - cam[key]) * k;
+  const cp = Math.cos(cam.pitch), sp = Math.sin(cam.pitch);
+  camera.position.set(
+    camTarget.x + cam.dist * cp * Math.sin(cam.yaw),
+    camTarget.y + cam.dist * sp,
+    camTarget.z + cam.dist * cp * Math.cos(cam.yaw),
+  );
+  camera.lookAt(camTarget);
+  camera.updateMatrixWorld();
+  const h = canvas.clientHeight || 1;
+  const worldPerPx = 2 * cam.dist * Math.tan((camera.fov * Math.PI / 180) / 2) / h;
+  const right = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 0);
+  const up = new THREE.Vector3().setFromMatrixColumn(camera.matrixWorld, 1);
+  const shift = right.multiplyScalar(-cam.panX * worldPerPx)
+    .add(up.multiplyScalar(cam.panY * worldPerPx));
+  camera.position.add(shift);
+  camera.lookAt(camTarget.clone().add(shift));
+}
 
 function resize() {
-  const r = canvas.getBoundingClientRect();
+  const r = stageEl.getBoundingClientRect();
+  CW = Math.max(1, r.width);
+  CH = Math.max(1, r.height);
   DPR = Math.min(2, window.devicePixelRatio || 1);
-  CW = Math.max(1, r.width); CH = Math.max(1, r.height);
-  for (const [c, g] of [[canvas, ctx], [paramCanvas, pctx]]) {
-    c.width = Math.round(CW * DPR); c.height = Math.round(CH * DPR);
-    g.setTransform(DPR, 0, 0, DPR, 0, 0);
-  }
+  renderer.setSize(CW, CH, false);
+  camera.aspect = CW / CH;
+  camera.updateProjectionMatrix();
+  paramCanvas.width = Math.round(CW * DPR);
+  paramCanvas.height = Math.round(CH * DPR);
+  pctx.setTransform(DPR, 0, 0, DPR, 0, 0);
   drawParams();
 }
 window.addEventListener("resize", resize);
 
-function project(x, y, z) {
-  const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
-  const X = x * cy - z * sy;
-  const Z = x * sy + z * cy;
-  const cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
-  const Y = y * cp - Z * sp;
-  const Z2 = y * sp + Z * cp;
-  const f = FOCAL / Math.max(120, state.dist + Z2);
-  return { x: CW / 2 + X * f, y: CH / 2 - Y * f, z: Z2, f };
+const tmpV = new THREE.Vector3();
+function toScreen(x, y, z) {
+  tmpV.set(x, y, z).project(camera);
+  return { x: (tmpV.x * 0.5 + 0.5) * CW, y: (-tmpV.y * 0.5 + 0.5) * CH, z: tmpV.z };
 }
 
-let items = [];
+// ---- layer textures (flat 2D detail mapped onto each slab) -------------
+function layerTexture(li) {
+  const W = 512, H = 280;
+  const c = makeCanvas(W, H);
+  const g = c.getContext("2d");
+  const st = curStep();
+  const d = st ? st.layers[li] : null;
+  const bands = [
+    { y0: 0.06, y1: 0.30, hue: 172, label: "ATTENTION" },
+    { y0: 0.36, y1: 0.62, hue: 268, label: "QUATERNION TORUS" },
+    { y0: 0.68, y1: 0.94, hue: 28, label: "MoE" },
+  ];
+  for (const b of bands) {
+    const y0 = b.y0 * H, y1 = b.y1 * H;
+    g.fillStyle = hslCss(b.hue, 65, 45, 0.10);
+    g.fillRect(W * 0.04, y0, W * 0.92, y1 - y0);
+    const cols = 14, rows = 2;
+    for (let r = 0; r < rows; r++) {
+      for (let cc = 0; cc < cols; cc++) {
+        const v = rnd(cc * 13 + r * 7 + b.hue);
+        if (v < 0.25) continue;
+        g.fillStyle = hslCss(b.hue, 70, 60, 0.07 + v * 0.15);
+        g.fillRect(W * 0.05 + (W * 0.9 * cc) / cols,
+                   y0 + ((y1 - y0) * r) / rows,
+                   (W * 0.9 / cols) * 0.72, ((y1 - y0) / rows) * 0.62);
+      }
+    }
+    g.font = `600 10px ${MONO}`;
+    g.fillStyle = hslCss(b.hue, 70, 80, 0.85);
+    g.fillText(b.label, W * 0.045, y0 + 12);
+  }
+  // torus glyph in the brain band
+  const cx = W * 0.5, cy = H * 0.49, rx = 46, ry = 21;
+  g.strokeStyle = hslCss(268, 85, 72, 0.95);
+  g.lineWidth = 2;
+  g.beginPath(); g.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); g.stroke();
+  g.beginPath(); g.ellipse(cx, cy, rx * 0.45, ry * 0.45, 0, 0, Math.PI * 2); g.stroke();
+  for (let k = 0; k < 8; k++) {
+    const th = (k / 8) * Math.PI * 2;
+    g.beginPath();
+    g.arc(cx + Math.cos(th) * rx, cy + Math.sin(th) * ry, 3, 0, Math.PI * 2);
+    g.fillStyle = hslCss(268, 85, 74, 0.95);
+    g.fill();
+  }
+  if (d) {
+    const nH = d.attn_entropy.length;
+    for (let h = 0; h < nH; h++) {
+      const ent = d.attn_entropy[h];
+      g.beginPath();
+      g.arc(W * 0.1 + (W * 0.8 * h) / Math.max(1, nH - 1), H * 0.16, 3.6, 0, Math.PI * 2);
+      g.fillStyle = hslCss(172 + 70 * ent, 80, 45 + 40 * (1 - ent), 1);
+      g.fill();
+    }
+    const shares = d.expert_share;
+    const total = shares.reduce((s, v) => s + v, 0) || 1;
+    let acc = 0;
+    for (let e = 0; e < shares.length; e++) {
+      const x0 = W * 0.1 + (W * 0.8 * acc) / total;
+      acc += shares[e];
+      const x1 = W * 0.1 + (W * 0.8 * acc) / total;
+      g.fillStyle = hslCss(EXPERT_HUES[e % 4], 80, 60, 0.55);
+      g.fillRect(x0, H * 0.71, Math.max(1, x1 - x0 - 1), H * 0.2);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  return tex;
+}
 
-function layerTarget(i, opts) {
+// ---- node textures -----------------------------------------------------
+function drawNodeTexture(g, W, H, nd) {
+  const hue = nd.hue;
+  g.clearRect(0, 0, W, H);
+  const grad = g.createLinearGradient(0, 0, W, H);
+  grad.addColorStop(0, hslCss(hue, 55, 26, 0.98));
+  grad.addColorStop(1, hslCss(hue + 20, 50, 13, 0.98));
+  rr(g, 1, 1, W - 2, H - 2, Math.min(12, W * 0.05));
+  g.fillStyle = grad;
+  g.fill();
+  g.strokeStyle = hslCss(hue, 78, 64, 0.95);
+  g.lineWidth = 2;
+  g.stroke();
+
+  const X = (u) => u * W;
+  const Y = (v) => (1 - v) * H;
+  const fs = Math.max(9, Math.min(15, W * 0.052));
+  const title = (u, v, text, h, weight) => {
+    g.font = `${weight || 600} ${fs}px ${SANS}`;
+    g.fillStyle = hslCss(h || hue, 80, 82, 1);
+    g.textAlign = "center";
+    g.textBaseline = "middle";
+    g.fillText(text, X(u), Y(v));
+    g.textAlign = "left";
+    g.textBaseline = "alphabetic";
+  };
+
+  if (nd.kind === "io") { title(0.5, 0.5, nd.label); return; }
+
+  if (nd.kind === "add") {
+    g.strokeStyle = hslCss(hue, 85, 74, 1);
+    g.lineWidth = 3;
+    g.beginPath();
+    g.moveTo(X(0.26), Y(0.5)); g.lineTo(X(0.74), Y(0.5));
+    g.moveTo(X(0.5), Y(0.24)); g.lineTo(X(0.5), Y(0.76));
+    g.stroke();
+    return;
+  }
+
+  if (nd.kind === "norm") {
+    title(0.5, 0.62, "RMSNorm");
+    for (let k = 0; k < 5; k++) {
+      const hh = 0.16 + rnd(k) * 0.24;
+      g.strokeStyle = hslCss(205, 85, 70, 1);
+      g.lineWidth = Math.max(2, W * 0.012);
+      g.beginPath();
+      g.moveTo(X(0.22 + k * 0.14), Y(0.5 - hh / 2));
+      g.lineTo(X(0.22 + k * 0.14), Y(0.5 + hh / 2));
+      g.stroke();
+    }
+    return;
+  }
+
+  if (nd.kind === "attention") {
+    title(0.5, 0.9, "ATTENTION");
+    const names = ["Q", "K", "V", "O"];
+    for (let k = 0; k < 4; k++) {
+      const u0 = 0.08 + k * 0.23;
+      g.fillStyle = hslCss(172, 70, 55, 0.28 + 0.1 * k);
+      g.fillRect(X(u0), Y(0.64), X(0.17), Y(0.64) - Y(0.30));
+      g.strokeStyle = hslCss(172, 80, 70, 0.6);
+      g.lineWidth = 1;
+      g.strokeRect(X(u0), Y(0.64), X(0.17), Y(0.64) - Y(0.30));
+      title(u0 + 0.085, 0.2, names[k], 172, "500");
+    }
+    const st = curStep();
+    const d = st ? st.layers[nd.li] : null;
+    const nH = d ? d.attn_entropy.length : 8;
+    for (let h = 0; h < nH; h++) {
+      const ent = d ? d.attn_entropy[h] : 0.5;
+      g.beginPath();
+      g.arc(X(0.1 + (0.8 * h) / Math.max(1, nH - 1)), Y(0.78), Math.max(2.5, W * 0.012), 0, Math.PI * 2);
+      g.fillStyle = hslCss(172 + 70 * ent, 80, 45 + 40 * (1 - ent), 1);
+      g.fill();
+    }
+    title(0.5, 0.07, "ROPE · WINDOW · SDPA", 172, "500");
+    return;
+  }
+
+  if (nd.kind === "brain") {
+    title(0.5, 0.92, "SHARED · QUATERNION SPECTRAL", 268, "500");
+    const cx = X(0.22), cy = Y(0.52), rx = W * 0.11, ry = rx * 0.45;
+    g.strokeStyle = hslCss(268, 85, 74, 1);
+    g.lineWidth = 1.6;
+    g.beginPath(); g.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2); g.stroke();
+    g.beginPath(); g.ellipse(cx, cy, rx * 0.45, ry * 0.45, 0, 0, Math.PI * 2); g.stroke();
+    for (let k = 0; k < 8; k++) {
+      const th = (k / 8) * Math.PI * 2;
+      g.beginPath();
+      g.arc(cx + Math.cos(th) * rx, cy + Math.sin(th) * ry, Math.max(2, rx * 0.09), 0, Math.PI * 2);
+      g.fillStyle = hslCss(268, 85, 78, 1);
+      g.fill();
+    }
+    for (let k = 0; k < 2; k++) {
+      const u0 = 0.42 + k * 0.13;
+      g.fillStyle = hslCss(268, 65, 52, 0.4);
+      g.fillRect(X(u0), Y(0.64), X(0.09), Y(0.64) - Y(0.32));
+      title(u0 + 0.045, 0.18, "S" + k, 268, "500");
+    }
+    const pts = [[0.72, 0.36], [0.84, 0.48], [0.72, 0.62], [0.9, 0.64], [0.8, 0.76]];
+    g.strokeStyle = hslCss(200, 75, 68, 0.85);
+    g.lineWidth = 1;
+    for (let k = 0; k < pts.length; k++) {
+      for (let j = k + 1; j < pts.length; j++) {
+        g.beginPath();
+        g.moveTo(X(pts[k][0]), Y(pts[k][1]));
+        g.lineTo(X(pts[j][0]), Y(pts[j][1]));
+        g.stroke();
+      }
+    }
+    for (const [u, v] of pts) {
+      g.beginPath(); g.arc(X(u), Y(v), Math.max(2, W * 0.008), 0, Math.PI * 2);
+      g.fillStyle = hslCss(200, 80, 72, 1); g.fill();
+    }
+    g.fillStyle = hslCss(268, 75, 62, 0.4);
+    g.fillRect(X(0.42), Y(0.28), X(0.48), Y(0.28) - Y(0.2));
+    title(0.5, 0.07, "FFT2 · MESSAGE PASSING · READOUT", 268, "500");
+    return;
+  }
+
+  if (nd.kind === "router") {
+    title(0.5, 0.84, "ROUTER · TOP-2", 200, "500");
+    const st = curStep();
+    const shares = st ? st.layers[nd.li].expert_share : [0.25, 0.25, 0.25, 0.25];
+    const total = shares.reduce((s, v) => s + v, 0) || 1;
+    for (let k = 0; k < 4; k++) {
+      const f = shares[k] / total;
+      const u0 = 0.12 + k * 0.19;
+      g.fillStyle = hslCss(EXPERT_HUES[k], 80, 60, 0.9);
+      g.fillRect(X(u0), Y(0.5 + f * 0.32), X(0.13), Y(0.5 + f * 0.32) - Y(0.5 - f * 0.32));
+      title(u0 + 0.065, 0.14, "e" + (k + 1), EXPERT_HUES[k], "500");
+    }
+    return;
+  }
+
+  if (nd.kind === "expert") {
+    title(0.5, 0.82, nd.label, hue);
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 4; c++) {
+        const v = rnd(r * 17 + c * 5 + (nd.expert || 0) * 31);
+        g.fillStyle = hslCss(hue, 75, 58, 0.16 + v * 0.34);
+        g.fillRect(X(0.16 + c * 0.17), Y(0.66 - r * 0.13), X(0.12), Y(0.66 - r * 0.13) - Y(0.55 - r * 0.13));
+      }
+    }
+    const st = curStep();
+    const f = st ? st.layers[nd.li].expert_share[nd.expert] : 0.25;
+    g.fillStyle = hslCss(hue, 85, 64, 0.95);
+    g.fillRect(X(0.12), Y(0.12), X(0.76) * clamp(f * 2.2, 0.03, 1), Y(0.12) - Y(0.2));
+  }
+}
+
+// ---- visual items ------------------------------------------------------
+const items = [];
+const pickables = [];
+const nodeItems = [];
+let nodeMap = new Map();
+let edgeObjs = [];
+let expandedLayer = null;
+
+function makeLabel(it) {
+  const el = document.createElement("div");
+  el.className = "lbl3d";
+  el.style.borderColor = hslCss(it.hue, 70, 55, 0.55);
+  el.innerHTML = `<b>L${it.li + 1}</b><span>${fmtCompact(LAYERS[it.li].params)}</span>`;
+  labelsEl.appendChild(el);
+  it.labelEl = el;
+}
+
+function createLayer(i) {
+  const hue = layerHue(i);
+  const group = new THREE.Group();
+  const slab = new THREE.Mesh(
+    new THREE.BoxGeometry(520, 270, 26),
+    new THREE.MeshStandardMaterial({
+      color: col(hue, 58, 15), emissive: col(hue, 75, 22),
+      emissiveIntensity: 0.6, metalness: 0.5, roughness: 0.38,
+      transparent: true, opacity: 1,
+    })
+  );
+  group.add(slab);
+  const tex = layerTexture(i);
+  const plane = new THREE.Mesh(
+    new THREE.PlaneGeometry(520, 270),
+    new THREE.MeshBasicMaterial({
+      map: tex, transparent: true, opacity: 0.95,
+      depthWrite: false, side: THREE.DoubleSide, toneMapped: false,
+    })
+  );
+  plane.position.z = 8.6;
+  group.add(plane);
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: GLOW_TEX, color: col(hue, 85, 60), transparent: true,
+    opacity: 0.2, blending: THREE.AdditiveBlending, depthWrite: false,
+    toneMapped: false,
+  }));
+  glow.scale.set(980, 560, 1);
+  glow.position.z = -40;
+  group.add(glow);
+
+  const bars = [];
+  for (let e = 0; e < 4; e++) {
+    const bar = new THREE.Mesh(
+      new THREE.BoxGeometry(9, 1, 7),
+      new THREE.MeshBasicMaterial({
+        color: col(EXPERT_HUES[e], 85, 62), transparent: true, opacity: 0.95,
+      })
+    );
+    group.add(bar);
+    bars.push(bar);
+  }
+
+  world.add(group);
   const z = (i - (N - 1) / 2) * 175;
-  return { id: "L" + i, type: "layer", li: i, x: 0, y: 0, z,
-           w: 520, h: 270, alpha: 1, hue: layerHue(i), thick: 26, baseW: 520, ...opts };
+  const it = {
+    id: "L" + i, type: "layer", li: i, hue, group, slab, plane, glow, bars, tex,
+    mats: [slab.material, plane.material, glow.material],
+    baseOpacity: [1, 0.95, 0.2],
+    cur: { x: 0, y: 0, z, s: 0.001, alpha: 0 },
+    from: { x: 0, y: 0, z, s: 0.001, alpha: 0 },
+    target: { x: 0, y: 0, z, s: 1, alpha: 1 },
+    t: 0, hold: i * 0.04,
+  };
+  slab.userData = plane.userData = { kind: "layer", item: it, li: i };
+  pickables.push(slab, plane);
+  makeLabel(it);
+  items.push(it);
+  return it;
 }
 
-const EXPERT_HUES = [172, 268, 28, 320];
+function disposeNodeItems() {
+  for (const it of nodeItems) {
+    world.remove(it.group);
+    it.group.traverse((o) => {
+      if (o.geometry) o.geometry.dispose();
+      if (o.material) {
+        if (o.material.map) o.material.map.dispose();
+        o.material.dispose();
+      }
+    });
+    const pi = pickables.indexOf(it.pickMesh);
+    if (pi >= 0) pickables.splice(pi, 1);
+    const pj = pickables.indexOf(it.pickPlane);
+    if (pj >= 0) pickables.splice(pj, 1);
+    const ii = items.indexOf(it);
+    if (ii >= 0) items.splice(ii, 1);
+  }
+  for (const e of edgeObjs) {
+    world.remove(e.line);
+    e.line.geometry.dispose();
+    e.line.material.dispose();
+    world.remove(e.pulse);
+    e.pulse.material.dispose();
+  }
+  nodeItems.length = 0;
+  edgeObjs = [];
+  nodeMap = new Map();
+  expandedLayer = null;
+}
 
 function flowSpec(e) {
   const nodes = [
@@ -414,605 +886,328 @@ function flowSpec(e) {
   };
 }
 
+function createNodeItems(e) {
+  const spec = flowSpec(e);
+  const z = (e - (N - 1) / 2) * 175;
+  spec.nodes.forEach((nd, idx) => {
+    const texW = clamp(Math.round(nd.w * 1.7), 150, 620);
+    const texH = Math.max(80, Math.round(texW * nd.h / nd.w));
+    const c = makeCanvas(texW, texH);
+    const g = c.getContext("2d");
+    drawNodeTexture(g, texW, texH, nd);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    const group = new THREE.Group();
+    const back = new THREE.Mesh(
+      new THREE.BoxGeometry(nd.w, nd.h, 7),
+      new THREE.MeshStandardMaterial({
+        color: col(nd.hue, 55, 11), emissive: col(nd.hue, 65, 18),
+        emissiveIntensity: 0.55, metalness: 0.45, roughness: 0.45,
+        transparent: true,
+      })
+    );
+    group.add(back);
+    const plane = new THREE.Mesh(
+      new THREE.PlaneGeometry(nd.w, nd.h),
+      new THREE.MeshBasicMaterial({
+        map: tex, transparent: true, depthWrite: false, side: THREE.DoubleSide,
+      toneMapped: false,
+      })
+    );
+    plane.position.z = 3.8;
+    group.add(plane);
+    const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: GLOW_TEX, color: col(nd.hue, 85, 60), transparent: true,
+      opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false,
+      toneMapped: false,
+    }));
+    glow.scale.set(nd.w * 1.9, nd.h * 1.9, 1);
+    glow.position.z = -12;
+    group.add(glow);
+    world.add(group);
+    const it = {
+      id: nd.id, type: "node", nd, li: e, bi: nd.bi, ti: nd.ti,
+      expert: nd.expert, label: nd.label, hue: nd.hue,
+      group, back, plane, glow, canvas: c, g, tex,
+      mats: [back.material, plane.material, glow.material],
+      baseOpacity: [1, 1, 0.16],
+      cur: { x: 0, y: 0, z, s: 0.001, alpha: 0 },
+      from: { x: 0, y: 0, z, s: 0.001, alpha: 0 },
+      target: { x: nd.x, y: nd.y, z, s: 1, alpha: 1 },
+      t: 0, hold: 0.06 + idx * 0.045,
+    };
+    back.userData = { kind: "node", item: it, li: e, bi: nd.bi, ti: nd.ti, label: nd.label };
+    plane.userData = back.userData;
+    it.pickMesh = back;
+    it.pickPlane = plane;
+    pickables.push(back, plane);
+    items.push(it);
+    nodeItems.push(it);
+    nodeMap.set(nd.id, it);
+  });
+
+  // edges
+  for (const [from, to, kind] of spec.edges) {
+    const hue = kind === "res" ? 45 : kind === "moe" ? 28 : 190;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute("position", new THREE.BufferAttribute(new Float32Array(32 * 3), 3));
+    const line = new THREE.Line(geo, new THREE.LineBasicMaterial({
+      color: col(hue, 75, 62), transparent: true, opacity: 0.5, depthWrite: false,
+    }));
+    world.add(line);
+    const pulse = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: GLOW_TEX, color: col(hue, 90, 72), transparent: true,
+      opacity: 0.9, blending: THREE.AdditiveBlending, depthWrite: false,
+    }));
+    pulse.scale.set(26, 26, 1);
+    world.add(pulse);
+    edgeObjs.push({ from, to, kind, line, pulse, hue, idx: edgeObjs.length });
+  }
+}
+
+function updateEdges(time) {
+  if (!edgeObjs.length) return;
+  for (const e of edgeObjs) {
+    const A = nodeMap.get(e.from), B = nodeMap.get(e.to);
+    if (!A || !B || A.cur.alpha < 0.05 || B.cur.alpha < 0.05) {
+      e.line.visible = false;
+      e.pulse.visible = false;
+      continue;
+    }
+    e.line.visible = true;
+    e.pulse.visible = true;
+    const dx = B.cur.x - A.cur.x, dy = B.cur.y - A.cur.y;
+    let p0, p1;
+    if (Math.abs(dx) >= Math.abs(dy) * 1.1) {
+      const s = dx >= 0 ? 1 : -1;
+      p0 = new THREE.Vector3(A.cur.x + s * (A.nd.w / 2) * A.cur.s, A.cur.y, A.cur.z + 6);
+      p1 = new THREE.Vector3(B.cur.x - s * (B.nd.w / 2) * B.cur.s, B.cur.y, B.cur.z + 6);
+    } else {
+      const s = dy >= 0 ? 1 : -1;
+      p0 = new THREE.Vector3(A.cur.x, A.cur.y + s * (A.nd.h / 2) * A.cur.s, A.cur.z + 6);
+      p1 = new THREE.Vector3(B.cur.x, B.cur.y - s * (B.nd.h / 2) * B.cur.s, B.cur.z + 6);
+    }
+    const dir = p1.clone().sub(p0);
+    const len = dir.length() || 1;
+    const bow = len * (e.kind === "res" ? 0.28 : e.kind === "moe" ? 0.16 : 0.06);
+    const perp = new THREE.Vector3(-dir.y / len, dir.x / len, 0).multiplyScalar(bow);
+    const c0 = p0.clone().addScaledVector(dir, 0.25).add(perp);
+    const c1 = p0.clone().addScaledVector(dir, 0.75).add(perp);
+    const pos = e.line.geometry.attributes.position.array;
+    for (let k = 0; k < 32; k++) {
+      const t = k / 31, u = 1 - t;
+      pos[k * 3] = u * u * u * p0.x + 3 * u * u * t * c0.x + 3 * u * t * t * c1.x + t * t * t * p1.x;
+      pos[k * 3 + 1] = u * u * u * p0.y + 3 * u * u * t * c0.y + 3 * u * t * t * c1.y + t * t * t * p1.y;
+      pos[k * 3 + 2] = u * u * u * p0.z + 3 * u * u * t * c0.z + 3 * u * t * t * c1.z + t * t * t * p1.z;
+    }
+    e.line.geometry.attributes.position.needsUpdate = true;
+    const tt = (time * (e.kind === "main" ? 0.3 : 0.2) + e.idx * 0.11) % 1;
+    const u = 1 - tt;
+    e.pulse.position.set(
+      u * u * u * p0.x + 3 * u * u * tt * c0.x + 3 * u * tt * tt * c1.x + tt * tt * tt * p1.x,
+      u * u * u * p0.y + 3 * u * u * tt * c0.y + 3 * u * tt * tt * c1.y + tt * tt * tt * p1.y,
+      u * u * u * p0.z + 3 * u * u * tt * c0.z + 3 * u * tt * tt * c1.z + tt * tt * tt * p1.z,
+    );
+    e.pulse.material.opacity = 0.15 + 0.75 * Math.sin(Math.PI * tt);
+    e.pulse.scale.setScalar(e.kind === "main" ? 30 : 22);
+  }
+}
+
+function layerTarget(i, opts) {
+  const z = (i - (N - 1) / 2) * 175;
+  return { id: "L" + i, x: 0, y: 0, z, s: 1, alpha: 1, delay: 0, ...opts };
+}
+
+function applyTargets(targets) {
+  const map = new Map(items.map((it) => [it.id, it]));
+  for (const t of targets) {
+    const it = map.get(t.id);
+    if (!it) continue;
+    it.from = { ...it.cur };
+    it.target = t;
+    it.t = 0;
+    it.hold = t.delay || 0;
+  }
+}
+
 function layoutTargets() {
-  if (state.view !== "model") { items = []; return; }
+  if (state.view !== "model") return;
   const targets = [];
   if (state.expanded === null) {
+    if (expandedLayer !== null) disposeNodeItems();
     for (let i = 0; i < N; i++) targets.push(layerTarget(i, {}));
   } else {
     const e = state.expanded;
-    const z = (e - (N - 1) / 2) * 175;
+    if (expandedLayer !== e) {
+      disposeNodeItems();
+      createNodeItems(e);
+      expandedLayer = e;
+    }
     for (let i = 0; i < N; i++) {
       if (i === e) {
-        targets.push(layerTarget(i, { w: 0, h: 0, alpha: 0 }));
+        targets.push(layerTarget(i, { s: 0.001, alpha: 0, z: (i - (N - 1) / 2) * 175 }));
       } else {
-        const off = i < e ? -1 : 1;
         targets.push(layerTarget(i, {
-          x: off * 1080, z: (i - (N - 1) / 2) * 245,
-          w: 340, h: 200, alpha: 0.14,
+          x: (i < e ? -1 : 1) * 1080,
+          z: (i - (N - 1) / 2) * 245,
+          s: 0.72, alpha: 0.16,
         }));
       }
     }
-    for (const nd of flowSpec(e).nodes) {
-      targets.push({
-        ...nd, type: "node", z, alpha: 1, thick: 10, baseW: nd.w,
-        from: { x: 0, y: 0, z, w: 0, h: 0, alpha: 0 },
-      });
-    }
   }
-  syncItems(targets);
+  applyTargets(targets);
 }
 
-function syncItems(targets) {
-  const old = new Map(items.map((it) => [it.id, it]));
-  items = targets.map((t) => {
-    const prev = old.get(t.id);
-    if (prev) {
-      prev.target = t;
-      prev.from = { ...prev.cur };
-      prev.t = 0;
-      return prev;
-    }
-    const start = t.from || { x: t.x, y: t.y, z: t.z, w: 0, h: 0, alpha: 0 };
-    return {
-      ...t, target: t, t: 0,
-      cur: { ...start },
-      from: { ...start },
-    };
-  });
+// ---- animation ---------------------------------------------------------
+function applyItem(it) {
+  const c = it.cur;
+  it.group.position.set(c.x, c.y, c.z);
+  const s = Math.max(0.001, c.s);
+  it.group.scale.setScalar(s);
+  it.group.visible = c.alpha > 0.01;
+  it.mats.forEach((m, i) => { m.opacity = (it.baseOpacity[i] ?? 1) * c.alpha; });
 }
 
 function stepItems(dt) {
   for (const it of items) {
+    if (it.hold > 0) { it.hold -= dt; continue; }
     if (it.t >= 1) continue;
-    it.t = clamp(it.t + dt * 2.8, 0, 1);
+    it.t = clamp(it.t + dt * 2.6, 0, 1);
     const k = ease(it.t);
-    const T = it.target;
-    for (const p of ["x", "y", "z", "w", "h", "alpha"]) {
-      it.cur[p] = lerp(it.from[p] ?? 0, T[p] ?? 0, k);
+    for (const p of ["x", "y", "z", "s", "alpha"]) {
+      it.cur[p] = lerp(it.from[p] ?? 0, it.target[p] ?? 0, k);
     }
+    applyItem(it);
   }
 }
 
-function quad(it) {
-  const { x, y, z, w, h } = it.cur;
-  const hw = w / 2, hh = h / 2;
-  return [
-    [x - hw, y - hh, z], [x + hw, y - hh, z],
-    [x + hw, y + hh, z], [x - hw, y + hh, z],
-  ].map((p) => project(...p));
-}
-
-function pointInQuad(px, py, q) {
-  let inside = false;
-  for (let i = 0, j = q.length - 1; i < q.length; j = i++) {
-    const xi = q[i].x, yi = q[i].y, xj = q[j].x, yj = q[j].y;
-    if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
-      inside = !inside;
-    }
-  }
-  return inside;
-}
-
-function bq(q, u, v) {
-  const top = { x: lerp(q[0].x, q[1].x, u), y: lerp(q[0].y, q[1].y, u) };
-  const bot = { x: lerp(q[3].x, q[2].x, u), y: lerp(q[3].y, q[2].y, u) };
-  return { x: lerp(top.x, bot.x, v), y: lerp(top.y, bot.y, v) };
-}
-
-function quadPath(q, u0, v0, u1, v1) {
-  const p = [bq(q, u0, v0), bq(q, u1, v0), bq(q, u1, v1), bq(q, u0, v1)];
-  ctx.beginPath();
-  ctx.moveTo(p[0].x, p[0].y);
-  for (let i = 1; i < 4; i++) ctx.lineTo(p[i].x, p[i].y);
-  ctx.closePath();
-  return p;
-}
-
-function quadFill(q, u0, v0, u1, v1, style) {
-  quadPath(q, u0, v0, u1, v1);
-  ctx.fillStyle = style;
-  ctx.fill();
-}
-
-const rnd = (n) => {
-  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
-  return x - Math.floor(x);
-};
-
-function drawLayerDetail(it, q, a) {
-  const st = curStep();
-  const bands = [
-    { v0: 0.06, v1: 0.30, hue: 172, label: "ATTENTION" },
-    { v0: 0.36, v1: 0.62, hue: 268, label: "QUATERNION TORUS" },
-    { v0: 0.68, v1: 0.94, hue: 28, label: "MoE" },
-  ];
-  for (const b of bands) {
-    quadFill(q, 0.05, b.v0, 0.95, b.v1, hsl(b.hue, 65, 45, a * 0.08));
-    const cols = 12, rows = 2;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const v = rnd(c * 13 + r * 7 + b.hue);
-        if (v < 0.25) continue;
-        const u0 = 0.07 + (0.86 * c) / cols;
-        const v0 = b.v0 + ((b.v1 - b.v0) * r) / rows;
-        quadFill(q, u0, v0, u0 + (0.86 / cols) * 0.72,
-                 v0 + ((b.v1 - b.v0) / rows) * 0.62,
-                 hsl(b.hue, 70, 60, a * (0.07 + v * 0.16)));
-      }
-    }
-    if (it.cur.w > 300) {
-      const p = bq(q, 0.045, b.v0 + 0.02);
-      ctx.font = `600 ${Math.max(7, it.cur.w * 0.017)}px ${MONO}`;
-      ctx.fillStyle = hsl(b.hue, 70, 78, a * 0.8);
-      ctx.textAlign = "left"; ctx.textBaseline = "bottom";
-      ctx.fillText(b.label, p.x, p.y);
-      ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
-    }
-  }
-  // torus glyph in the middle band
-  const c = bq(q, 0.5, 0.49);
-  const S = Math.hypot(q[1].x - q[0].x, q[1].y - q[0].y);
-  const rx = Math.max(4, S * 0.075), ry = rx * 0.48;
-  ctx.lineWidth = 1.6;
-  ctx.strokeStyle = hsl(268, 80, 70, a * 0.9);
-  ctx.beginPath(); ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
-  ctx.beginPath(); ctx.ellipse(c.x, c.y, rx * 0.45, ry * 0.45, 0, 0, Math.PI * 2); ctx.stroke();
-  for (let k = 0; k < 8; k++) {
-    const th = (k / 8) * Math.PI * 2;
-    ctx.beginPath();
-    ctx.arc(c.x + Math.cos(th) * rx, c.y + Math.sin(th) * ry, Math.max(1.4, rx * 0.11), 0, Math.PI * 2);
-    ctx.fillStyle = hsl(268, 75, 70, a * 0.9);
-    ctx.fill();
-  }
-  if (!st) return;
-  const d = st.layers[it.li];
-  const nH = d.attn_entropy.length;
-  for (let h = 0; h < nH; h++) {
-    const ent = d.attn_entropy[h];
-    const p = bq(q, 0.1 + (0.8 * h) / Math.max(1, nH - 1), 0.18);
-    ctx.beginPath();
-    ctx.arc(p.x, p.y, Math.max(1.5, S * 0.007), 0, Math.PI * 2);
-    ctx.fillStyle = hsl(172 + 70 * ent, 75, 45 + 40 * (1 - ent), a * 0.95);
-    ctx.fill();
-  }
-  const shares = d.expert_share;
-  const total = shares.reduce((s, v) => s + v, 0) || 1;
-  let acc = 0;
-  for (let k = 0; k < shares.length; k++) {
-    const u0 = 0.1 + (0.8 * acc) / total;
-    acc += shares[k];
-    const u1 = 0.1 + (0.8 * acc) / total;
-    quadFill(q, u0, 0.7, u1, 0.92, hsl(EXPERT_HUES[k % 4], 75, 58, a * 0.5));
+// ---- labels / tooltip --------------------------------------------------
+function updateLabels() {
+  for (const it of items) {
+    if (it.type !== "layer" || !it.labelEl) continue;
+    const show = state.labels && it.cur.alpha > 0.45;
+    it.labelEl.style.display = show ? "block" : "none";
+    if (!show) continue;
+    const p = toScreen(it.cur.x, it.cur.y + 270 / 2 + 34, it.cur.z);
+    it.labelEl.style.transform = `translate(-50%,-50%) translate(${p.x}px,${p.y}px)`;
+    it.labelEl.style.opacity = String(clamp(it.cur.alpha, 0, 1));
   }
 }
 
-function drawNodeCard(it, q, a, hue) {
-  const g = ctx.createLinearGradient(q[0].x, q[0].y, q[2].x, q[2].y);
-  g.addColorStop(0, hsl(hue, 55, 25, a * 0.96));
-  g.addColorStop(1, hsl(hue + 20, 50, 13, a * 0.96));
-  quadPath(q, 0, 0, 1, 1);
-  ctx.fillStyle = g;
-  ctx.fill();
-  ctx.strokeStyle = hsl(hue, 75, 62, a * 0.95);
-  ctx.lineWidth = 1.3;
-  ctx.stroke();
-
-  if (it.kind === "attention" || it.kind === "brain" || it.kind === "expert") {
-    ctx.strokeStyle = hsl(hue, 70, 70, a * 0.10);
-    ctx.lineWidth = 0.6;
-    const cols = 6, rows = 4;
-    for (let c = 1; c < cols; c++) {
-      const p0 = bq(q, c / cols, 0), p1 = bq(q, c / cols, 1);
-      ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
-    }
-    for (let r = 1; r < rows; r++) {
-      const p0 = bq(q, 0, r / rows), p1 = bq(q, 1, r / rows);
-      ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
-    }
-  }
-
-  const S = Math.hypot(q[1].x - q[0].x, q[1].y - q[0].y);
-  const fs = Math.max(7, Math.min(12, S * 0.055));
-  const title = (u, v, text, h, weight) => {
-    const p = bq(q, u, v);
-    ctx.font = `${weight || "600"} ${fs}px ${SANS}`;
-    ctx.fillStyle = hsl(h || hue, 75, 80, a);
-    ctx.textAlign = "center"; ctx.textBaseline = "middle";
-    ctx.fillText(text, p.x, p.y);
-    ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
-  };
-
-  if (it.kind === "io") { title(0.5, 0.5, it.label); return; }
-
-  if (it.kind === "add") {
-    const c = bq(q, 0.5, 0.5);
-    ctx.strokeStyle = hsl(hue, 80, 72, a);
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.moveTo(c.x - S * 0.22, c.y); ctx.lineTo(c.x + S * 0.22, c.y);
-    ctx.moveTo(c.x, c.y - S * 0.22); ctx.lineTo(c.x, c.y + S * 0.22);
-    ctx.stroke();
+function updateTooltip(hit, mx, my) {
+  if (!hit || dragStart) {
+    tooltipEl.style.display = "none";
     return;
   }
-
-  if (it.kind === "norm") {
-    title(0.5, 0.78, "RMSNorm");
-    for (let k = 0; k < 5; k++) {
-      const p = bq(q, 0.2 + k * 0.15, 0.42);
-      const hh = 0.12 + rnd(k) * 0.2;
-      ctx.strokeStyle = hsl(205, 80, 68, a);
-      ctx.lineWidth = Math.max(1, S * 0.025);
-      ctx.beginPath();
-      ctx.moveTo(p.x, p.y - hh * S * 0.4); ctx.lineTo(p.x, p.y + hh * S * 0.4);
-      ctx.stroke();
-    }
-    return;
-  }
-
-  if (it.kind === "attention") {
-    const names = ["Q", "K", "V", "O"];
-    for (let k = 0; k < 4; k++) {
-      const u0 = 0.08 + k * 0.23;
-      quadFill(q, u0, 0.38, u0 + 0.17, 0.72, hsl(172, 70, 55, a * (0.22 + 0.1 * k)));
-      title(u0 + 0.085, 0.30, names[k], 172, "500");
-    }
-    const st = curStep();
-    const d = st ? st.layers[it.li] : null;
-    const nH = d ? d.attn_entropy.length : 8;
-    for (let h = 0; h < nH; h++) {
-      const ent = d ? d.attn_entropy[h] : 0.5;
-      const p = bq(q, 0.1 + (0.8 * h) / Math.max(1, nH - 1), 0.87);
-      ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(1.5, S * 0.012), 0, Math.PI * 2);
-      ctx.fillStyle = hsl(172 + 70 * ent, 75, 45 + 40 * (1 - ent), a);
-      ctx.fill();
-    }
-    title(0.5, 0.97, "ROPE · WINDOW · SDPA", 172, "500");
-    return;
-  }
-
-  if (it.kind === "brain") {
-    title(0.5, 0.95, "SHARED · QUATERNION SPECTRAL", 268, "500");
-    const c = bq(q, 0.22, 0.5);
-    const rx = S * 0.10, ry = rx * 0.45;
-    ctx.strokeStyle = hsl(268, 80, 70, a);
-    ctx.lineWidth = 1.4;
-    ctx.beginPath(); ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
-    ctx.beginPath(); ctx.ellipse(c.x, c.y, rx * 0.45, ry * 0.45, 0, 0, Math.PI * 2); ctx.stroke();
-    for (let k = 0; k < 8; k++) {
-      const th = (k / 8) * Math.PI * 2;
-      ctx.beginPath();
-      ctx.arc(c.x + Math.cos(th) * rx, c.y + Math.sin(th) * ry, Math.max(1.2, rx * 0.1), 0, Math.PI * 2);
-      ctx.fillStyle = hsl(268, 80, 72, a);
-      ctx.fill();
-    }
-    for (let k = 0; k < 2; k++) {
-      quadFill(q, 0.42 + k * 0.13, 0.3, 0.52 + k * 0.13, 0.66, hsl(268, 65, 52, a * 0.35));
-      title(0.47 + k * 0.13, 0.22, "S" + k, 268, "500");
-    }
-    const pts = [[0.72, 0.32], [0.82, 0.44], [0.72, 0.58], [0.88, 0.60], [0.78, 0.72]];
-    ctx.strokeStyle = hsl(200, 70, 65, a * 0.8);
-    ctx.lineWidth = 1;
-    for (let k = 0; k < pts.length; k++) {
-      const p = bq(q, ...pts[k]);
-      for (let j = k + 1; j < pts.length; j++) {
-        const p2 = bq(q, ...pts[j]);
-        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
-      }
-    }
-    for (const [u, v] of pts) {
-      const p = bq(q, u, v);
-      ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(1.3, S * 0.011), 0, Math.PI * 2);
-      ctx.fillStyle = hsl(200, 75, 70, a);
-      ctx.fill();
-    }
-    quadFill(q, 0.42, 0.78, 0.9, 0.88, hsl(268, 70, 60, a * 0.3));
-    return;
-  }
-
-  if (it.kind === "router") {
-    title(0.5, 0.85, "ROUTER · TOP-2", 200, "500");
-    const st = curStep();
-    const shares = st ? st.layers[it.li].expert_share : [0.25, 0.25, 0.25, 0.25];
-    const total = shares.reduce((s, v) => s + v, 0) || 1;
-    for (let k = 0; k < 4; k++) {
-      const f = shares[k] / total;
-      const u0 = 0.12 + k * 0.19;
-      quadFill(q, u0, 0.5 - f * 0.35, u0 + 0.13, 0.5 + f * 0.35,
-               hsl(EXPERT_HUES[k], 75, 58, a * 0.85));
-      title(u0 + 0.065, 0.2, "e" + (k + 1), EXPERT_HUES[k], "500");
-    }
-    return;
-  }
-
-  if (it.kind === "expert") {
-    title(0.5, 0.8, it.label, hue);
-    for (let r = 0; r < 3; r++) {
-      for (let c = 0; c < 4; c++) {
-        const v = rnd(r * 17 + c * 5 + it.expert * 31);
-        quadFill(q, 0.15 + c * 0.18, 0.28 + r * 0.13,
-                 0.28 + c * 0.18, 0.37 + r * 0.13, hsl(hue, 70, 55, a * (0.15 + v * 0.3)));
-      }
-    }
-    const st = curStep();
-    const f = st ? st.layers[it.li].expert_share[it.expert] : 0.25;
-    quadFill(q, 0.12, 0.9, 0.12 + 0.76 * clamp(f * 2.2, 0.02, 1), 0.96,
-             hsl(hue, 80, 62, a * 0.9));
-  }
-}
-
-function drawSheet(it, drawOrder) {
-  const q = quad(it);
-  if (q.some((p) => !isFinite(p.x) || !isFinite(p.y))) return;
-  const a = it.cur.alpha;
-  if (a <= 0.01 || it.cur.w < 2) return;
-  const hue = it.hue;
-  const depth = q.reduce((s, p) => s + p.z, 0) / 4;
-
-  if (it.type === "node") {
-    drawNodeCard(it, q, a, hue);
-    if (state.hover === it.id) {
-      ctx.beginPath();
-      ctx.moveTo(q[0].x, q[0].y);
-      for (let i = 1; i < 4; i++) ctx.lineTo(q[i].x, q[i].y);
-      ctx.closePath();
-      ctx.strokeStyle = "rgba(255,255,255,.75)";
-      ctx.lineWidth = 2;
-      ctx.stroke();
-    }
-    it._q = q;
-    it._depth = depth;
-    drawOrder.push(it);
-    return;
-  }
-
-  // thickness edge (top face), drawn first
-  const th = (it.thick || 20) * clamp(it.cur.w / (it.baseW || 1), 0, 1);
-  if (th > 0.5) {
-    const back = [q[0], q[1]].map((p, i) => project(
-      it.cur.x + (i ? it.cur.w / 2 : -it.cur.w / 2),
-      it.cur.y - it.cur.h / 2, it.cur.z - th));
-    ctx.beginPath();
-    ctx.moveTo(q[0].x, q[0].y); ctx.lineTo(q[1].x, q[1].y);
-    ctx.lineTo(back[1].x, back[1].y); ctx.lineTo(back[0].x, back[0].y);
-    ctx.closePath();
-    ctx.fillStyle = hsl(hue, 40, 18, a * 0.9);
-    ctx.fill();
-    ctx.strokeStyle = hsl(hue, 50, 34, a * 0.9);
-    ctx.lineWidth = 1;
-    ctx.stroke();
-  }
-
-  // front face
-  const g = ctx.createLinearGradient(q[0].x, q[0].y, q[2].x, q[2].y);
-  g.addColorStop(0, hsl(hue, 62, 32, a * 0.95));
-  g.addColorStop(0.55, hsl(hue, 55, 21, a * 0.95));
-  g.addColorStop(1, hsl(hue + 18, 58, 15, a * 0.95));
-  ctx.beginPath();
-  ctx.moveTo(q[0].x, q[0].y);
-  for (let i = 1; i < 4; i++) ctx.lineTo(q[i].x, q[i].y);
-  ctx.closePath();
-  ctx.fillStyle = g;
-  ctx.fill();
-  ctx.strokeStyle = hsl(hue, 75, 66, a * 0.95);
-  ctx.lineWidth = it.type === "block" ? 1.4 : 1.2;
-  ctx.stroke();
-
-  // inner matrix grid
-  const cols = it.type === "block" ? 5 : 8, rows = it.type === "block" ? 6 : 5;
-  ctx.strokeStyle = hsl(hue, 70, 70, a * 0.16);
-  ctx.lineWidth = 0.7;
-  for (let c = 1; c < cols; c++) {
-    const t = c / cols;
-    const top = { x: lerp(q[0].x, q[1].x, t), y: lerp(q[0].y, q[1].y, t) };
-    const bot = { x: lerp(q[3].x, q[2].x, t), y: lerp(q[3].y, q[2].y, t) };
-    ctx.beginPath(); ctx.moveTo(top.x, top.y); ctx.lineTo(bot.x, bot.y); ctx.stroke();
-  }
-  for (let r = 1; r < rows; r++) {
-    const t = r / rows;
-    const l = { x: lerp(q[0].x, q[3].x, t), y: lerp(q[0].y, q[3].y, t) };
-    const rr = { x: lerp(q[1].x, q[2].x, t), y: lerp(q[1].y, q[2].y, t) };
-    ctx.beginPath(); ctx.moveTo(l.x, l.y); ctx.lineTo(rr.x, rr.y); ctx.stroke();
-  }
-
-  if (it.type === "layer") drawLayerDetail(it, q, a);
-
-  // expert share bars on the right edge
-  const st = curStep();
-  if (st && it.type === "layer" && a > 0.4) {
-    const shares = st.layers[it.li].expert_share;
-    const colors = [172, 268, 28, 320];
-    const total = shares.reduce((s, v) => s + v, 0) || 1;
-    let acc = 0;
-    for (let e = 0; e < shares.length; e++) {
-      const t0 = acc / total, t1 = (acc + shares[e]) / total;
-      acc += shares[e];
-      const p0 = { x: lerp(q[1].x, q[2].x, t0), y: lerp(q[1].y, q[2].y, t0) };
-      const p1 = { x: lerp(q[1].x, q[2].x, t1), y: lerp(q[1].y, q[2].y, t1) };
-      ctx.beginPath();
-      ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y);
-      ctx.strokeStyle = hsl(colors[e % 4], 80, 62, 0.95);
-      ctx.lineWidth = 4;
-      ctx.stroke();
-    }
-  }
-
-  // hover ring
-  if (state.hover === it.id) {
-    ctx.beginPath();
-    ctx.moveTo(q[0].x, q[0].y);
-    for (let i = 1; i < 4; i++) ctx.lineTo(q[i].x, q[i].y);
-    ctx.closePath();
-    ctx.strokeStyle = "rgba(255,255,255,.75)";
-    ctx.lineWidth = 2;
-    ctx.stroke();
-  }
-  it._q = q;
-  it._depth = depth;
-  drawOrder.push(it);
-}
-
-function drawLabel(it) {
-  if (!state.labels) return;
-  const q = it._q;
-  if (!q || it.cur.alpha < 0.35 || it.cur.w < 40) return;
-  const cx = (q[0].x + q[1].x + q[2].x + q[3].x) / 4;
-  const cy = (q[0].y + q[1].y + q[2].y + q[3].y) / 4;
-  let text, sub = "";
-  if (it.type === "layer") {
-    text = "L" + (it.li + 1);
-    sub = fmtCompact(LAYERS[it.li].params) + " params";
-  } else if (it.type === "block") {
-    const b = LAYERS[it.li].blocks[it.bi];
-    text = b.label;
-    sub = fmtCompact(b.params);
+  let title, sub;
+  if (hit.type === "layer") {
+    const d = curStep() ? curStep().layers[hit.li] : null;
+    title = `Layer ${hit.li + 1}`;
+    sub = d
+      ? `${fmt(LAYERS[hit.li].params)} params · aux ${d.aux.toFixed(3)} · H ${(d.attn_entropy.reduce((s, v) => s + v, 0) / d.attn_entropy.length).toFixed(2)}`
+      : `${fmt(LAYERS[hit.li].params)} params`;
   } else {
-    return;
+    const b = LAYERS[hit.li].blocks[hit.bi];
+    title = hit.label || b.label;
+    sub = `${b.label} · ${fmt(b.params)} params · click to inspect`;
   }
-  ctx.font = "600 12px " + SANS;
-  const tw = Math.max(ctx.measureText(text).width,
-                      ctx.measureText(sub).width);
-  const pad = 7;
-  const bw = tw + pad * 2, bh = sub ? 34 : 22;
-  const bx = cx - bw / 2, by = cy - bh / 2;
-  ctx.fillStyle = `rgba(10,13,19,${0.72 * it.cur.alpha})`;
-  roundRect(ctx, bx, by, bw, bh, 6);
-  ctx.fill();
-  ctx.strokeStyle = hsl(it.hue, 60, 55, 0.55 * it.cur.alpha);
-  ctx.lineWidth = 1;
-  ctx.stroke();
-  ctx.fillStyle = `rgba(233,240,250,${it.cur.alpha})`;
-  ctx.textAlign = "center"; ctx.textBaseline = "middle";
-  ctx.fillText(text, cx, by + (sub ? 12 : bh / 2));
-  if (sub) {
-    ctx.font = "10px " + MONO;
-    ctx.fillStyle = hsl(it.hue, 55, 70, 0.85 * it.cur.alpha);
-    ctx.fillText(sub, cx, by + 25);
-  }
-  ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+  tooltipEl.innerHTML = `${esc(title)}<div class="tt-sub">${esc(sub)}</div>`;
+  tooltipEl.style.display = "block";
+  const r = stageEl.getBoundingClientRect();
+  const w = tooltipEl.offsetWidth, h = tooltipEl.offsetHeight;
+  tooltipEl.style.left = clamp(mx + 16, 6, r.width - w - 6) + "px";
+  tooltipEl.style.top = clamp(my + 16, 6, r.height - h - 6) + "px";
 }
 
-function roundRect(g, x, y, w, h, r) {
-  r = Math.min(r, w / 2, h / 2);
-  g.beginPath();
-  g.moveTo(x + r, y);
-  g.arcTo(x + w, y, x + w, y + h, r);
-  g.arcTo(x + w, y + h, x, y + h, r);
-  g.arcTo(x, y + h, x, y, r);
-  g.arcTo(x, y, x + w, y, r);
-  g.closePath();
+function setHover(id) {
+  state.hover = id;
+  for (const it of items) {
+    const on = it.id === id;
+    if (it.type === "layer") {
+      it.slab.material.emissiveIntensity = on ? 1.7 : 0.6;
+      it.glow.material.opacity = (on ? 0.5 : 0.2) * it.cur.alpha;
+    } else {
+      it.back.material.emissiveIntensity = on ? 1.6 : 0.55;
+      it.glow.material.opacity = (on ? 0.45 : 0.16) * it.cur.alpha;
+    }
+  }
 }
 
+// ---- hit test ----------------------------------------------------------
+function hitTest(mx, my) {
+  pointer.x = (mx / CW) * 2 - 1;
+  pointer.y = -(my / CH) * 2 + 1;
+  raycaster.setFromCamera(pointer, camera);
+  const hits = raycaster.intersectObjects(pickables, false);
+  for (const h of hits) {
+    const ud = h.object.userData;
+    if (!ud || !ud.item || ud.item.cur.alpha < 0.2) continue;
+    if (ud.kind === "layer") {
+      return { id: ud.item.id, type: "layer", li: ud.li, label: `Layer ${ud.li + 1}` };
+    }
+    return {
+      id: ud.item.id, type: "node", li: ud.li, bi: ud.bi, ti: ud.ti,
+      label: ud.label,
+    };
+  }
+  return null;
+}
+
+// ---- trace-driven texture refresh -------------------------------------
+let lastStep = -1;
+let lastExpanded = undefined;
+function refreshTraceVisuals() {
+  for (const it of items) {
+    if (it.type === "layer") {
+      it.tex.dispose();
+      it.tex = layerTexture(it.li);
+      it.plane.material.map = it.tex;
+      it.plane.material.needsUpdate = true;
+      const d = curStep() ? curStep().layers[it.li] : null;
+      const shares = d ? d.expert_share : [0.25, 0.25, 0.25, 0.25];
+      const total = shares.reduce((s, v) => s + v, 0) || 1;
+      const span = 250;
+      let acc = 0;
+      shares.forEach((v, e) => {
+        const h = Math.max(2, (v / total) * span);
+        const bar = it.bars[e];
+        bar.scale.y = h;
+        bar.position.set(267, -125 + acc + h / 2, 0);
+        acc += h;
+      });
+    } else if (["attention", "router", "expert"].includes(it.nd.kind)) {
+      drawNodeTexture(it.g, it.canvas.width, it.canvas.height, it.nd);
+      it.tex.needsUpdate = true;
+    }
+  }
+}
+
+// ---- main loop ---------------------------------------------------------
 let last = performance.now();
 function frame(now) {
   const dt = Math.min(0.05, (now - last) / 1000);
   last = now;
+  const time = now / 1000;
   stepItems(dt);
+  updateCamera(dt);
   if (state.view === "model") {
-    ctx.clearRect(0, 0, CW, CH);
-    drawBackdrop();
-    if (state.expanded !== null) drawEdges();
-    const order = [];
-    for (const it of items) drawSheet(it, order);
-    order.sort((a, b) => b._depth - a._depth);
-    for (const it of order) drawLabel(it);
+    if (state.step !== lastStep || state.expanded !== lastExpanded) {
+      lastStep = state.step;
+      lastExpanded = state.expanded;
+      refreshTraceVisuals();
+    }
+    for (const it of items) {
+      if (it.type === "layer") {
+        it.group.position.y = it.cur.y + Math.sin(time * 0.8 + it.li) * 3 * it.cur.alpha;
+      }
+    }
+    grid.rotation.y = time * 0.01;
+    updateEdges(time);
+    updateLabels();
+    renderer.render(scene, camera);
   }
   requestAnimationFrame(frame);
-}
-
-function drawBackdrop() {
-  const g = ctx.createRadialGradient(CW * 0.55, CH * 0.35, 40, CW * 0.55, CH * 0.35, Math.max(CW, CH) * 0.75);
-  g.addColorStop(0, "rgba(30,45,66,.30)");
-  g.addColorStop(1, "rgba(10,13,19,0)");
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, CW, CH);
-  // floor dots
-  ctx.fillStyle = "rgba(80,100,130,.10)";
-  for (let i = 0; i < 26; i++) {
-    for (let j = 0; j < 14; j++) {
-      const p = project((i - 13) * 90, -220, (j - 7) * 90);
-      if (p.f > 0) ctx.fillRect(p.x, p.y, 1.4, 1.4);
-    }
-  }
-}
-
-const EDGE_HUES = { main: 190, res: 45, moe: 28 };
-
-function nodeAnchor(it, side) {
-  const { x, y, z, w, h } = it.cur;
-  if (side === "r") return project(x + w / 2, y, z);
-  if (side === "l") return project(x - w / 2, y, z);
-  if (side === "t") return project(x, y + h / 2, z);
-  return project(x, y - h / 2, z);
-}
-
-function pickSides(a, b) {
-  const dx = b.cur.x - a.cur.x, dy = b.cur.y - a.cur.y;
-  if (Math.abs(dx) >= Math.abs(dy) * 1.1) return dx >= 0 ? ["r", "l"] : ["l", "r"];
-  return dy >= 0 ? ["t", "b"] : ["b", "t"];
-}
-
-function bez(p0, c0, c1, p1, t) {
-  const u = 1 - t;
-  return {
-    x: u * u * u * p0.x + 3 * u * u * t * c0.x + 3 * u * t * t * c1.x + t * t * t * p1.x,
-    y: u * u * u * p0.y + 3 * u * u * t * c0.y + 3 * u * t * t * c1.y + t * t * t * p1.y,
-  };
-}
-
-function drawEdges() {
-  if (state.expanded === null) return;
-  const map = new Map(items.filter((i) => i.type === "node").map((i) => [i.id, i]));
-  const { edges } = flowSpec(state.expanded);
-  const time = performance.now() / 1000;
-  edges.forEach(([from, to, kind], idx) => {
-    const A = map.get(from), B = map.get(to);
-    if (!A || !B || !A._q || !B._q) return;
-    const [sa, sb] = pickSides(A, B);
-    const p0 = nodeAnchor(A, sa), p1 = nodeAnchor(B, sb);
-    if (![p0, p1].every((p) => isFinite(p.x) && isFinite(p.y))) return;
-    const hue = EDGE_HUES[kind] || 190;
-    const alpha = Math.min(A.cur.alpha, B.cur.alpha);
-    const dx = p1.x - p0.x, dy = p1.y - p0.y;
-    const L = Math.hypot(dx, dy) || 1;
-    const bend = (kind === "res" ? 0.35 : kind === "moe" ? 0.18 : 0.08) * L;
-    const ox = (-dy / L) * bend, oy = (dx / L) * bend;
-    const c0 = { x: p0.x + dx * 0.25 + ox, y: p0.y + dy * 0.25 + oy };
-    const c1 = { x: p0.x + dx * 0.75 + ox, y: p0.y + dy * 0.75 + oy };
-    ctx.beginPath();
-    ctx.moveTo(p0.x, p0.y);
-    ctx.bezierCurveTo(c0.x, c0.y, c1.x, c1.y, p1.x, p1.y);
-    ctx.strokeStyle = hsl(hue, 70, 62, alpha * (kind === "main" ? 0.55 : 0.38));
-    ctx.lineWidth = kind === "main" ? 1.5 : 1;
-    if (kind === "res") ctx.setLineDash([5, 4]);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    // arrowhead
-    const ang = Math.atan2(p1.y - c1.y, p1.x - c1.x);
-    const sz = 5.5;
-    ctx.beginPath();
-    ctx.moveTo(p1.x, p1.y);
-    ctx.lineTo(p1.x - Math.cos(ang - 0.45) * sz, p1.y - Math.sin(ang - 0.45) * sz);
-    ctx.lineTo(p1.x - Math.cos(ang + 0.45) * sz, p1.y - Math.sin(ang + 0.45) * sz);
-    ctx.closePath();
-    ctx.fillStyle = hsl(hue, 75, 65, alpha * 0.8);
-    ctx.fill();
-    // travelling data pulse
-    const t = (time * (kind === "main" ? 0.30 : 0.20) + idx * 0.11) % 1;
-    const pt = bez(p0, c0, c1, p1, t);
-    ctx.beginPath();
-    ctx.arc(pt.x, pt.y, kind === "main" ? 2.4 : 1.8, 0, Math.PI * 2);
-    ctx.fillStyle = hsl(hue, 90, 78, alpha * (0.35 + 0.65 * Math.sin(Math.PI * t)));
-    ctx.fill();
-  });
-}
-
-function hitTest(mx, my) {
-  const order = items.filter((it) => it._q).sort((a, b) => a._depth - b._depth);
-  for (const it of order) {
-    if (it.cur.alpha > 0.25 && pointInQuad(mx, my, it._q)) return it;
-  }
-  return null;
 }
 
 // ---------------------------------------------------------------- inspector
@@ -1477,6 +1672,8 @@ function setView(v) {
   canvas.classList.toggle("hidden", v !== "model");
   paramCanvas.classList.toggle("hidden", v !== "params");
   timeline.classList.toggle("hidden", v !== "model" || !TRACE);
+  labelsEl.style.display = v === "model" ? "" : "none";
+  tooltipEl.style.display = "none";
   if (v === "params") drawParams();
   else layoutTargets();
 }
@@ -1485,9 +1682,15 @@ document.querySelectorAll("nav button").forEach((b) =>
   b.addEventListener("click", () => setView(b.dataset.view)));
 
 let dragStart = null;
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 canvas.addEventListener("pointerdown", (e) => {
   canvas.setPointerCapture(e.pointerId);
-  dragStart = { x: e.clientX, y: e.clientY, yaw: state.yaw, pitch: state.pitch, moved: 0 };
+  dragStart = {
+    x: e.clientX, y: e.clientY, moved: 0,
+    yaw: camT.yaw, pitch: camT.pitch,
+    panX: camT.panX, panY: camT.panY,
+    pan: e.button === 2 || e.shiftKey,
+  };
 });
 canvas.addEventListener("pointermove", (e) => {
   const r = canvas.getBoundingClientRect();
@@ -1496,25 +1699,31 @@ canvas.addEventListener("pointermove", (e) => {
   if (dragStart) {
     const dx = e.clientX - dragStart.x, dy = e.clientY - dragStart.y;
     dragStart.moved = Math.max(dragStart.moved, Math.abs(dx) + Math.abs(dy));
-    state.yaw = dragStart.yaw + dx * 0.006;
-    state.pitch = clamp(dragStart.pitch + dy * 0.006, -1.15, 1.15);
+    if (dragStart.pan) {
+      camT.panX = dragStart.panX + dx;
+      camT.panY = dragStart.panY + dy;
+    } else {
+      camT.yaw = dragStart.yaw + dx * 0.006;
+      camT.pitch = clamp(dragStart.pitch + dy * 0.006, -1.15, 1.15);
+    }
     return;
   }
   const hit = hitTest(mx, my);
-  state.hover = hit ? hit.id : null;
+  setHover(hit ? hit.id : null);
+  updateTooltip(hit, mx, my);
   const hint = $("#hint");
   if (hit) {
     hint.textContent = hit.type === "layer"
-      ? `Layer ${hit.li + 1} · ${fmt(LAYERS[hit.li].params)} params`
+      ? `Layer ${hit.li + 1} · ${fmt(LAYERS[hit.li].params)} params · click to open`
       : (hit.label || LAYERS[hit.li].blocks[hit.bi].label) + " · click to inspect";
     hint.classList.add("on");
     canvas.style.cursor = "pointer";
   } else {
     hint.textContent = state.expanded !== null
-      ? "Esc folds the layer back"
-      : "drag to orbit · wheel to zoom · click a layer to open it";
+      ? "Esc folds the layer back · drag to orbit · shift-drag to pan"
+      : "drag to orbit · shift-drag to pan · wheel to zoom · click a layer";
     hint.classList.remove("on");
-    canvas.style.cursor = dragStart ? "grabbing" : "grab";
+    canvas.style.cursor = "grab";
   }
 });
 canvas.addEventListener("pointerup", (e) => {
@@ -1528,15 +1737,34 @@ canvas.addEventListener("pointerup", (e) => {
   else if (hit.ti != null) select({ type: "tensor", li: hit.li, bi: hit.bi, ti: hit.ti });
   else if (hit.bi != null) select({ type: "block", li: hit.li, bi: hit.bi });
 });
-canvas.addEventListener("pointerleave", () => { dragStart = null; state.hover = null; });
+canvas.addEventListener("pointerleave", () => {
+  dragStart = null;
+  setHover(null);
+  tooltipEl.style.display = "none";
+});
 canvas.addEventListener("wheel", (e) => {
   e.preventDefault();
-  state.dist = clamp(state.dist * Math.exp(e.deltaY * 0.0012), 420, 2600);
+  const r = canvas.getBoundingClientRect();
+  const cx = e.clientX - r.left - CW / 2;
+  const cy = e.clientY - r.top - CH / 2;
+  const factor = Math.exp(e.deltaY * 0.0012);
+  camT.dist = clamp(camT.dist * factor, 420, 3400);
+  camT.panX = cx - (cx - camT.panX) / factor;
+  camT.panY = cy - (cy - camT.panY) / factor;
 }, { passive: false });
-canvas.addEventListener("dblclick", () => resetCamera());
+canvas.addEventListener("dblclick", (e) => {
+  const r = canvas.getBoundingClientRect();
+  const hit = hitTest(e.clientX - r.left, e.clientY - r.top);
+  if (hit && hit.type === "layer") select({ type: "layer", li: hit.li });
+  else resetCamera();
+});
 
 function resetCamera() {
-  state.yaw = -0.52; state.pitch = 0.42; state.dist = 1180;
+  camT.yaw = -0.52;
+  camT.pitch = 0.42;
+  camT.dist = 1200;
+  camT.panX = 0;
+  camT.panY = 0;
 }
 
 inspector.addEventListener("click", (e) => {
@@ -1581,6 +1809,7 @@ $("#top-meta").innerHTML =
   `window ${fmt(CFG.attn_window)}`;
 $("#guide-source").textContent = META.source;
 resize();
+for (let i = 0; i < N; i++) createLayer(i);
 layoutTargets();
 buildTimeline();
 renderInspector();
