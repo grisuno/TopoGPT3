@@ -1,10 +1,17 @@
 # TopoGPT3: Exploring Complex-Valued Representations in Small Code Models
 
+> *Editorial note (revised December 2026).* This is the original May 2026
+> edition. Every measured value is preserved unchanged. The interpretive claims
+> corrected below follow the revised audit in `new_topogpt3.md`: one metric
+> registry, an open-path phase statistic that is **not** a winding number, a
+> Fisher gap that requires normalization and a null, and the missing controls.
+> The log wins over the prose.
+
 ## Abstract
 
 In this work I trained a 24.5 million parameter autoregressive language model using complex-valued spectral operators and monitored its training dynamics with several additional diagnostics. The goal was to test whether complex representations could help a small model learn structured code more efficiently.
 
-The model was trained on a curriculum of code datasets. During training I tracked dominant singular values, phase alignment between kernels, accumulated angular drift, and separation in the empirical Fisher spectrum. The results show that the model reached reasonable validation performance while exhibiting stable low-rank structure and coherent phase evolution in its dominant kernels.
+The model was trained on a curriculum of code datasets. During training I tracked dominant singular values, phase alignment between kernels, accumulated angular drift, and separation in the empirical Fisher spectrum. The model reached reasonable validation performance; the dominant rank was stable and the phase drift stayed bounded. Neither observation is yet separated from its null, so I report them as measurements rather than as evidence of learned structure.
 
 I do not claim any deep theoretical breakthrough. These measurements simply provide a clearer picture of how optimization proceeds in this architecture beyond scalar loss. The findings suggest that complex-valued spectral layers deserve further study for compact code models.
 
@@ -46,11 +53,11 @@ where $r=16$ corresponds to the dominant subspace.
 
 During the first tier (CodeAlpaca), the dominant singular values remained quite stable, evolving only slightly between approximately 2.34 and 2.40. The Fisher gap $\Delta_F$ became consistently positive, ranging from $7.87 \times 10^{-4}$ to $1.54 \times 10^{-3}$. The phase $\gamma$ showed coherent swings of several radians, and the net drift $W$ reached values up to +0.55 and -0.49.
 
-These measurements indicate that while the model was learning, the dominant kernels were not simply increasing in magnitude. Their evolution also exhibited persistent directional structure in phase space.
+These measurements show that the dominant kernels did not simply grow in magnitude while the model was learning. They do **not** by themselves establish persistent directional structure: the phase statistic is computed over an open checkpoint path, is gauge-dependent, and $|W| < 1$ means that not even one complete turn was accumulated.
 
-Across long optimization intervals, the angular drift statistics remained bounded and showed coherent accumulation rather than behaving like unconstrained random fluctuations. The trajectories repeatedly returned toward a limited range while preserving directional persistence over thousands of optimization steps.
+Across long optimization intervals, the angular drift statistics remained bounded. Without a surrogate test this boundedness cannot be distinguished from an unconstrained random walk, so the reading of "coherent accumulation" rather than "random fluctuation" is suspended.
 
-I do not interpret this behavior as evidence of formal topological invariants. I treat it only as an empirical indication that the dominant functional subspace evolves in a structured and partially correlated manner during training.
+I do not interpret this behavior as evidence of formal topological invariants, and the statistic is not a winding number. I treat it only as a reproducible trajectory diagnostic whose structural interpretation is pending the controls specified in `new_topogpt3.md`.
 
 ## 4. Experimental Results
 
@@ -70,39 +77,39 @@ At the end of this tier the optimization measurements showed:
 - Fisher gap $\Delta_F$: $1.347 \times 10^{-3}$
 - Maximum observed $|W|$: around 0.55
 
-The combination of stable low-rank structure, positive spectral separation, and non-trivial phase drift suggests that the complex spectral layers allowed the model to organize its representations in a more structured way than I would have expected from the parameter count alone. The model reached decent code modeling performance with modest compute while maintaining stable internal organization throughout training.
+The combination of a stable dominant rank, a positive raw spectral separation, and non-trivial phase drift is suggestive but not yet informative: each item is generic or uncontrolled. In particular, a random spectral operator is also stable in the Marchenko-Pastur sense, and $\lambda_{16} > \lambda_{17}$ is generic for distinct eigenvalues. The claim that the complex spectral layers organized representations "more structured than expected from the parameter count alone" is therefore suspended until the initialization-spectrum and random-weight ablations are run. The functional result (perplexity 9.02 at 24.5M parameters and modest compute) stands on its own.
 
 ## 5. Interpretation
 
-The most useful outcome of this experiment is practical. A 24.5M parameter model can learn basic code structure while showing clear low-rank organization and coherent phase evolution in its kernels.
+The most useful outcome of this experiment is practical. A 24.5M parameter model can learn basic code structure while showing a stable dominant rank and bounded phase drift in its kernels.
 
-I do not interpret the phase drift or winding numbers as formal topological invariants. They are simply diagnostics that reveal directional consistency in how the dominant representations evolve.
+I do not interpret the phase drift statistics as formal topological invariants, and they are not winding numbers. They are diagnostics whose structural reading depends on controls that were not yet run.
 One unexpected observation was that the accumulated angular drift statistics appeared to organize around a relatively stable distribution during extended training intervals. The trajectories did not resemble pure random walks in phase space. Instead they exhibited bounded fluctuations with recurring directional persistence while the optimization remained stable.
 
 This behavior may simply reflect correlated movement inside a constrained low-rank optimization manifold rather than any deeper geometric phenomenon. Even so, the measurements were useful because they exposed structure that was not visible from scalar loss alone.
 
-The positive Fisher gap indicates that a relatively stable functional subspace emerges during training.
+The Fisher gap was positive, but positivity is generic for distinct eigenvalues; it does not by itself indicate that a stable functional subspace emerges. The normalized gap $\Delta_F/(\lambda_r+\lambda_{r+1})$ and a Marchenko-Pastur null are required before that reading is licensed.
 
 These observations suggest that complex-valued spectral operators may offer a more efficient way to encode the structured patterns present in source code. The results do not prove superiority over real-valued baselines of similar size — that comparison remains to be done carefully — but they justify continued exploration of this direction.
 
-### 5.1 Emergent Geometric Transport
+### 5.1 Phase Diagnostics: Open Path, Not Winding
 
-Beyond scalar optimization metrics, the dominant kernel subspace exhibited persistent directional transport throughout training.
+Beyond scalar optimization metrics, the dominant kernel subspace moved in phase throughout training.
 
-While instantaneous phase measurements fluctuated in both directions, the accumulated winding statistic W showed a sustained positive drift across optimization steps. This behavior suggests that the dominant spectral subspace evolves coherently along a preferred trajectory on the underlying Grassmannian manifold.
+While instantaneous phase measurements fluctuated in both directions, the accumulated statistic $W$ reached $+0.55$, corresponding to about $3.46$ radians: **less than one complete revolution**. It is therefore not a winding number, and $\mathrm{round}(\gamma/2\pi)$ is not an integer invariant of anything. The path is also open, so $W$ is gauge-dependent.
 
-Importantly, this transport persisted even after language modeling loss had largely plateaued. The observation indicates that internal geometric organization continues beyond immediate improvements in predictive performance.
+The earlier claim that the subspace "evolves coherently along a preferred trajectory on the underlying Grassmannian manifold" is withdrawn: the argument of an inner product is a $U(1)$ phase, not a Grassmannian holonomy; no closed loop was constructed; and no null model was tested.
 
-We do not interpret the winding statistic as a strict topological invariant. Rather, it functions as a diagnostic for accumulated geometric transport and directional consistency in representation evolution.
+What survives is narrower: $W$ is a reproducible trajectory diagnostic, and it is a candidate meter of residual gauge freedom. The decisive tests (gauge fixing, surrogate increments, and a closed loop) are implemented in `eval/diag_static.py --controls` and specified in `new_topogpt3.md` §8.
 
 The coexistence of:
 
-- stable dominant rank,
-- positive Fisher spectral separation,
-- bounded singular value growth,
-- and persistent winding accumulation
+- a stable dominant rank,
+- a positive (un-normalized) Fisher gap,
+- bounded singular values,
+- and bounded angular drift
 
-suggests that optimization in the complex-valued model may proceed through structured low-dimensional flows rather than purely stochastic parameter diffusion.
+is a description of the run, not evidence that optimization proceeds through structured low-dimensional flows rather than stochastic parameter diffusion.
 
 ## 5.2 Inference-Time Hierarchical Reasoning Dynamics
 
@@ -179,7 +186,7 @@ This behavior is consistent with the training diagnostics observed simultaneousl
 - language modeling loss had largely plateaued,
 - Fisher spectral separation remained positive,
 - dominant singular modes stayed stable,
-- and winding accumulation continued increasing gradually.
+- and net angular drift continued increasing gradually (open path; not a winding number).
 
 Together, these observations suggest that the model already possesses structured low-rank internal organization, but its representations may still lack the depth required for effective iterative reasoning.
 
@@ -205,7 +212,7 @@ Early generations demonstrated syntactic continuity and local semantic consisten
 
 ## 7. Conclusion
 
-I built and trained a small complex-valued language model for code and instrumented its training with phase and spectral measurements. The model achieved reasonable performance while exhibiting stable low-rank structure and coherent phase dynamics.
+I built and trained a small complex-valued language model for code and instrumented its training with phase and spectral measurements. The model achieved reasonable performance with a stable dominant rank and bounded phase drift; whether that structure is learned or inherited remains an open control.
 
 The main takeaway is modest but encouraging: complex spectral representations appear promising for building more efficient code models at small scale. The additional diagnostics helped me see structure in the optimization process that would have been invisible using loss alone.
 

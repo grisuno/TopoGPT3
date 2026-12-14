@@ -19,6 +19,7 @@ export function aboutPanel() {
     body: `<p>Neural Atlas replays completions calculated locally from the TopoGPT3 weights. Each example is a plain text prefix without a chat template. The page runs offline and contains the measurements, plus small samples of weights.</p>
     <section class="sub-section"><h3>What the model is</h3>
       <p>TopoGPT3 is a decoder with ${N} layers, ${D}-wide hidden states and ${E} routed experts per layer. Each layer combines grouped-query attention with a quaternion-spectral torus brain and a top-${K} mixture of experts. The vocabulary has 50,257 entries and the context window holds 512 tokens.</p>
+      <p>The spectral product is ${model.spectral_algebra === 'tying' ? 'componentwise (structured tying)' : 'the full Hamilton product'} over ${model.algebra_activations} activations with a block of ${model.algebra_block_n}.</p>
       <button class="inline-button" data-navigate="scale">See the full breakdown ${icon('ArrowRight', 15)}</button>
     </section>
     <section class="sub-section"><h3>What was measured</h3>

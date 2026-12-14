@@ -16,7 +16,9 @@ Lo nuevo respecto a model.py
    y holonomia acumulada      U_Gamma = P prod_n exp(-i A_n)  en U(r).
 4. Distancia de conjugacion en SU(2) (cuaternionico, r=1 efectivo):
        d_conj(U1, U2) = min_{g in SU(2)} || U1 - g U2 g^{-1} ||_F
-5. Winding W como proxy heuristico barato (rol secundario).
+5. Deriva angular neta W = (1/2pi) sum d arg: proxy barato, NO un numero de
+   winding. La trayectoria es abierta (depende de gauge) y |W| < 1 implica que
+   no se completo ni una vuelta.
 6. Curriculum por dataset, de mas simple a mas dificil:
        Tier 1: CodeAlpaca               (instrucciones cortas)
        Tier 2: Code-Feedback-Filtered   (chat / explicacion paso a paso)
@@ -68,6 +70,12 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .devices import rank_device_index
+from .diagnostics import (
+    gauge_fix_columns,
+    mp_mean_spacing,
+    normalized_gap,
+    phase_increment,
+)
 from .losses import LMLossModule, chunked_head_ce
 from .model import (
     BPETokenizer,
@@ -138,6 +146,11 @@ class TopoGPT3Config:
         100_000_000,   # Magicoder
         500_000_000,   # Tiny-The-Stack ~1GB
     )
+
+    # --- Algebra espectral (arma de arquitectura, mismo state_dict) ---
+    # 'hamilton': producto de Hamilton completo (default historico).
+    # 'tying':    producto componente a componente (capa real con tying).
+    SPECTRAL_ALGEBRA: str = "hamilton"
 
     # --- Grassmanniana ---
     GRASS_TRACK_EVERY: int = 200       # steps entre snapshots de U_r
@@ -225,6 +238,7 @@ class TopoGPT3Config:
             cfg.ATTN_WINDOW = attn_window
         cfg.BRAIN_CHUNK = self.BRAIN_CHUNK
         cfg.ATTN_BACKEND = self.ATTN_BACKEND
+        cfg.SPECTRAL_ALGEBRA = self.SPECTRAL_ALGEBRA
         return cfg
 
 
@@ -268,7 +282,19 @@ class GrassmannianTracker:
            A_n = i * U_n^dagger (U_{n+1} - U_n)
         Holonomia acumulada U_Gamma = P prod_n exp(-i A_n) en U(r).
       - Distancia de conjugacion en SU(2) (r=1 efectivo cuaternionico).
-      - Winding W como proxy barato.
+      - Deriva angular neta W (trayectoria abierta, dependiente de gauge;
+        NO es un numero de winding) y su version con gauge fijado.
+
+    Registro de metricas (una definicion por simbolo):
+      sigma_i  valores singulares dominantes del SVD truncado r=16 de K.
+               Siempre se reporta tambien el valor en inicializacion.
+      gamma_P  fase de Pancharatnam en camino abierto: dependiente de gauge,
+               no cuantizada.
+      W        (1/2pi) sum d arg <U_n|U_{n+1}> en vueltas. |W|<1 = ninguna
+               vuelta completa.
+      Delta_F  lambda_r - lambda_{r+1} de Fisher empirica. La positividad es
+               generica; se reporta normalizada y contra nulo Marchenko-Pastur.
+      r        ratio medio de espaciados singulares consecutivos.
 
     Todos los calculos viven en CPU/float32 para no contaminar AMP.
     """
@@ -279,7 +305,14 @@ class GrassmannianTracker:
         self.U_prev: Optional[torch.Tensor] = None
         self.U_holo: Optional[torch.Tensor] = None     # holonomia acumulada
         self.U_init: Optional[torch.Tensor] = None     # subespacio inicial
-        self.winding_accum: float = 0.0
+        self.U_prev_drift: Optional[torch.Tensor] = None
+        self.U_prev_gauge: Optional[torch.Tensor] = None
+        self.angular_drift: float = 0.0
+        self.angular_drift_gauge: float = 0.0
+        self.sigma_init: Optional[torch.Tensor] = None
+        self.rank_init: Optional[int] = None
+        self.fisher_samples: int = 0
+        self.fisher_dim: int = 0
         self.history: List[Dict[str, Any]] = []
 
     # ------------------------------------------------------------------
@@ -426,6 +459,8 @@ class GrassmannianTracker:
             return float("nan"), empty, 0
         D = min(s.numel() for s in samples)
         G = torch.stack([s[:D] for s in samples], dim=0)
+        self.fisher_samples = int(G.shape[0])
+        self.fisher_dim = int(D)
         gram = (G @ G.t()) / max(G.shape[0] - 1, 1)
         try:
             eigs = torch.linalg.eigvalsh(gram).real.clamp(min=0)
@@ -489,20 +524,25 @@ class GrassmannianTracker:
         return float(abs(abs(t1) - abs(t2)).item())
 
     # ------------------------------------------------------------------
-    # Winding heuristico
+    # Deriva angular neta (NO winding)
     # ------------------------------------------------------------------
 
-    def _accumulate_winding(self, U_new: torch.Tensor) -> float:
-        """W += (1/2pi) * arg det <U_prev | U_new>  acumulado sobre la trayectoria."""
-        if self.U_prev is None:
-            return self.winding_accum
-        r_min = min(self.U_prev.shape[1], U_new.shape[1])
-        rows = min(self.U_prev.shape[0], U_new.shape[0])
-        overlap = self.U_prev[:rows, :r_min].conj().transpose(0, 1) @ U_new[:rows, :r_min]
-        det = torch.linalg.det(overlap)
-        phase = float(torch.atan2(det.imag, det.real).item())
-        self.winding_accum += phase / (2 * math.pi)
-        return self.winding_accum
+    def _accumulate_angular_drift(
+        self,
+        u_new: torch.Tensor,
+        previous: Optional[torch.Tensor],
+        accumulator: float,
+    ) -> Tuple[float, torch.Tensor]:
+        """Acumula ``d arg <U_prev | U_new> / 2pi`` en vueltas.
+
+        Devuelve ``(acumulado, U_new)``. El primer snapshot no tiene
+        incremento: no hay trayectoria previa. El valor es dependiente de
+        gauge porque el camino de checkpoints es abierto.
+        """
+        if previous is None:
+            return accumulator, u_new
+        increment = phase_increment(previous, u_new)
+        return accumulator + increment / (2 * math.pi), u_new
 
     # ------------------------------------------------------------------
     # Snapshot completo
@@ -517,8 +557,27 @@ class GrassmannianTracker:
     ) -> Dict[str, Any]:
         K = self._stack_spectral_kernels(model)
         U_r, sigmas, r = self._dominant_subspace(K)
-        prev_U = self.U_prev
-        winding = self._accumulate_winding(U_r)
+
+        if self.sigma_init is None and sigmas.numel() > 0:
+            self.sigma_init = sigmas.detach().clone()
+            self.rank_init = int(r)
+        sigma_lead = float(sigmas[0].item()) if sigmas.numel() > 0 else 0.0
+        sigma_lead_init = (
+            float(self.sigma_init[0].item())
+            if self.sigma_init is not None
+            else sigma_lead
+        )
+        sigma_lead_rel = (
+            sigma_lead / sigma_lead_init if sigma_lead_init > 0 else float("nan")
+        )
+
+        self.angular_drift, self.U_prev_drift = self._accumulate_angular_drift(
+            U_r, self.U_prev_drift, self.angular_drift
+        )
+        U_gauge = gauge_fix_columns(U_r)
+        self.angular_drift_gauge, self.U_prev_gauge = self._accumulate_angular_drift(
+            U_gauge, self.U_prev_gauge, self.angular_drift_gauge
+        )
         holo = self.update_holonomy(U_r)
         d_conj_init = (
             self.conjugation_distance_su2(self.U_init.conj().transpose(0, 1) @ self.U_init,
@@ -526,7 +585,7 @@ class GrassmannianTracker:
             if self.U_init is not None else 0.0
         )
 
-        # Berry phase = arg det(U_Gamma)
+        # Berry phase = arg det(U_Gamma). Dependiente de gauge en camino abierto.
         if holo is not None and holo.numel() > 0:
             det_holo = torch.linalg.det(holo)
             berry = float(torch.atan2(det_holo.imag, det_holo.real).item())
@@ -536,6 +595,12 @@ class GrassmannianTracker:
             holo_norm = 0.0
 
         delta_f = float("nan")
+        lambda_r = float("nan")
+        lambda_r1 = float("nan")
+        gap_normalized = float("nan")
+        mp_gamma = float("nan")
+        mp_spacing = float("nan")
+        gap_vs_mp = float("nan")
         r_eff_fisher = 0
         if dataloader is not None and vocab_size is not None:
             delta_f, eigs, r_eff_fisher = self.estimate_fisher_gap(
@@ -544,19 +609,42 @@ class GrassmannianTracker:
             sigma_max = float(eigs[0].item()) if eigs.numel() > 0 else 0.0
             sigma_min = float(eigs[eigs > 1e-12].min().item()) if (eigs > 1e-12).any() else 0.0
             kappa_F = (sigma_max / sigma_min) if sigma_min > 0 else float("inf")
+            if r_eff_fisher >= 1 and eigs.numel() > r_eff_fisher:
+                lambda_r = float(eigs[r_eff_fisher - 1].item())
+                lambda_r1 = float(eigs[r_eff_fisher].item())
+                gap_normalized = normalized_gap(lambda_r, lambda_r1)
+                mp_spacing = mp_mean_spacing(
+                    self.fisher_samples, self.fisher_dim, eigs
+                )
+                mp_gamma = self.fisher_dim / max(self.fisher_samples, 1)
+                if math.isfinite(mp_spacing) and mp_spacing > 0:
+                    gap_vs_mp = delta_f / mp_spacing
         else:
             kappa_F = float("inf")
 
         snap = {
             "step": step,
             "rank_r": int(r),
+            "rank_init": int(self.rank_init) if self.rank_init is not None else 0,
+            "rank_changed": bool(
+                self.rank_init is not None and int(r) != int(self.rank_init)
+            ),
             "fisher_r_eff": int(r_eff_fisher),
             "sigma_max": float(sigmas[0].item()) if sigmas.numel() > 0 else 0.0,
             "sigma_min": float(sigmas[-1].item()) if sigmas.numel() > 0 else 0.0,
+            "sigma_lead_init": sigma_lead_init,
+            "sigma_lead_rel_change": sigma_lead_rel,
             "fisher_gap": delta_f,
+            "fisher_lambda_r": lambda_r,
+            "fisher_lambda_r1": lambda_r1,
+            "fisher_gap_normalized": gap_normalized,
+            "fisher_mp_gamma": mp_gamma,
+            "fisher_mp_mean_spacing": mp_spacing,
+            "fisher_gap_vs_mp": gap_vs_mp,
             "fisher_kappa": kappa_F,
             "berry_phase": berry,
-            "winding": winding,
+            "angular_drift": self.angular_drift,
+            "angular_drift_gauge_fixed": self.angular_drift_gauge,
             "holo_frobenius": holo_norm,
             "d_conj_to_init": d_conj_init,
         }
@@ -569,18 +657,25 @@ class GrassmannianTracker:
         if r_eff <= 0:
             df_str = "skip"
             r_str = "-"
+            extra = ""
         elif math.isfinite(df):
             df_str = f"{df:.3e}"
             r_str = str(r_eff)
+            extra = (
+                f" norm={snap['fisher_gap_normalized']:+.3f}"
+                f" MP={snap['fisher_gap_vs_mp']:.2f}x"
+            )
         else:
             df_str = "nan"
             r_str = str(r_eff)
+            extra = ""
         return (
-            f"r={snap['rank_r']:>2d} "
+            f"r={snap['rank_r']:>2d}/{snap['rank_init']:>2d} "
             f"sig=[{snap['sigma_max']:.3e},{snap['sigma_min']:.3e}] "
-            f"Delta_F@r{r_str}={df_str} "
+            f"rel={snap['sigma_lead_rel_change']:.3f} "
+            f"Delta_F@r{r_str}={df_str}{extra} "
+            f"W={snap['angular_drift']:+.3f} Wgf={snap['angular_drift_gauge_fixed']:+.3f} "
             f"berry={snap['berry_phase']:+.3f} "
-            f"W={snap['winding']:+.3f} "
             f"||U_G||={snap['holo_frobenius']:.3f} "
             f"d_conj={snap['d_conj_to_init']:.3e}"
         )

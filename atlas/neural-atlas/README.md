@@ -35,6 +35,8 @@ sliding window; RMSNorm before each sub-block; a QuaternionTorusBrain shared
 expert (spectral autoencoder, torus assignment, spectral layers, quaternion
 message passing and readout); a linear router with top-2 renormalization; and
 four routed SwiGLU experts whose output is added to the shared output. The
+recorder also exports the algebra specification: split activations, block
+n=4, and Hamilton product or componentwise tying (`SPECTRAL_ALGEBRA`). The
 reference project's tests assert its original model's tensors and recordings,
 so they were removed from this copy; the TopoGPT3 repository's own test suite
 covers the model.

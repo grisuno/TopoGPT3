@@ -96,6 +96,13 @@ def config_from_checkpoint(
     cfg = TopoGPT2Config(SCALE=chosen, DEVICE=device)
     cfg.VOCAB_SIZE = meta["vocab_size"]
 
+    # La algebra no cambia las formas de los tensores, asi que debe venir del
+    # state.json: cargar un checkpoint 'tying' como 'hamilton' seria silencioso
+    # y numericamente incorrecto.
+    state_config = meta["state"].get("config", {})
+    if state_config.get("SPECTRAL_ALGEBRA") in ("hamilton", "tying"):
+        cfg.SPECTRAL_ALGEBRA = state_config["SPECTRAL_ALGEBRA"]
+
     # If the preset disagrees with the tensor shapes, force a custom config.
     if cfg.D_MODEL != meta["d_model"] or cfg.N_LAYERS != meta["n_layers"]:
         cfg.SCALE = "custom"

@@ -31,6 +31,7 @@ import torch
 REPO = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO))
 
+from topogpt3.diagnostics import parameter_count_breakdown  # noqa: E402
 from topogpt3.model import (  # noqa: E402
     BPETokenizer,
     QuaternionSpectralLayer,
@@ -399,6 +400,12 @@ def main() -> int:
     ap.add_argument("--checkpoint", default=None,
                     help="safetensors file or checkpoint dir (overrides --weights)")
     ap.add_argument("--scale", default="small")
+    ap.add_argument(
+        "--algebra",
+        choices=("hamilton", "tying"),
+        default="hamilton",
+        help="spectral algebra of the model being exported",
+    )
     ap.add_argument("--prompt", default="def fibonacci(n):")
     ap.add_argument("--steps", type=int, default=8)
     ap.add_argument("--no-trace", action="store_true")
@@ -413,6 +420,7 @@ def main() -> int:
     torch.manual_seed(0)
     cfg = TopoGPT2Config(SCALE=args.scale, DEVICE="cpu")
     cfg.DROPOUT = 0.0
+    cfg.SPECTRAL_ALGEBRA = args.algebra
     model = TopoGPT2(cfg).cpu()
     sd, source = load_weights(args)
     if sd:
@@ -425,8 +433,9 @@ def main() -> int:
     sd = {k: v.detach().cpu() for k, v in model.state_dict().items()}
 
     config = model.config
-    n_params = sum(p.numel() for p in model.parameters())
-    embed_params = int(model.token_embed.weight.numel())
+    param_counts = parameter_count_breakdown(model)
+    n_params = param_counts["total"]
+    embed_params = param_counts["embedding"]
 
     layers = []
     for li in range(config.N_LAYERS):
@@ -446,7 +455,13 @@ def main() -> int:
             "generated": time.strftime("%Y-%m-%d %H:%M"),
             "source": source,
             "scale": config.SCALE,
-            "params": {"total": int(n_params), "embed": embed_params},
+            "params": {
+                "total": int(n_params),
+                "embed": embed_params,
+                "spectral": param_counts["spectral"],
+                "dense": param_counts["dense"],
+                "convention": param_counts["convention"],
+            },
             "config": {
                 "n_layers": config.N_LAYERS,
                 "d_model": config.D_MODEL,
@@ -461,6 +476,9 @@ def main() -> int:
                 "torus_nodes": config.TORUS_RADIAL_BINS * config.TORUS_ANGULAR_BINS,
                 "spectral_layers": config.NUM_SPECTRAL_LAYERS,
                 "latent": int(config.D_MODEL * config.SPECTRAL_LATENT_RATIO),
+                "spectral_algebra": config.SPECTRAL_ALGEBRA,
+                "algebra_activations": "split",
+                "algebra_block_n": 4,
             },
         },
         "layers": layers,

@@ -34,6 +34,9 @@
     "torus_angular_bins": 4,
     "spectral_layers": 2,
     "spectral_latent_dim": 128,
+    "spectral_algebra": "hamilton",
+    "algebra_activations": "split",
+    "algebra_block_n": 4,
     "memory_tokens": 32
   },
   "tie_word_embeddings": true

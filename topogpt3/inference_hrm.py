@@ -689,25 +689,55 @@ class LatentChangeMetric:
 
 @dataclass
 class ReasoningIterationStats:
-    """Aggregated counters describing a single token's reasoning episode."""
+    """Aggregated counters describing a single token's reasoning episode.
+
+    Counting conventions (audit item of the revised manuscript):
+
+    - ``high_level_iters`` counts *completed* high-level passes. A pass is
+      one full inner low-level loop followed by one high-level window update.
+    - ``low_level_iters_total`` counts low-level window updates and is
+      cumulative across high-level passes (the loops are nested), so
+      ``low_level_iters_total ~= high_level_iters * low_level_per_pass``
+      whenever the inner loop is not halted early.
+    - ``converged_high_level`` is a *convergence event*: the high-level
+      attractor threshold was met after the configured minimum iterations.
+    - ``halted_by_drift_guard`` / ``halted_by_iteration_cap`` are *safety
+      halts*: the episode was terminated by the divergence guard or by the
+      global layer-call cap respectively. Neither is a convergence event.
+    - ``halted_by_safety_cap`` is the legacy aggregate of both safety exits.
+    """
 
     high_level_iters: int = 0
     low_level_iters_total: int = 0
     converged_high_level: bool = False
-    halted_by_safety_cap: bool = False
+    halted_by_drift_guard: bool = False
+    halted_by_iteration_cap: bool = False
     final_high_level_change: float = float("nan")
     final_low_level_change: float = float("nan")
     h_reused_from_cache: bool = False
 
+    @property
+    def halted_by_safety_cap(self) -> bool:
+        """Aggregate of both safety exits (kept for existing reports)."""
+        return self.halted_by_drift_guard or self.halted_by_iteration_cap
+
 
 @dataclass
 class GenerationReasoningSummary:
-    """Aggregated statistics over the full generation episode."""
+    """Aggregated statistics over the full generation episode.
+
+    ``high_level_convergences`` counts true attractor convergence events;
+    ``safety_halts`` aggregates the two safety exits, reported separately as
+    ``drift_guard_halts`` and ``iteration_cap_halts``. A safety halt is not a
+    convergence.
+    """
 
     tokens_generated: int = 0
     total_high_level_iters: int = 0
     total_low_level_iters: int = 0
     safety_halts: int = 0
+    drift_guard_halts: int = 0
+    iteration_cap_halts: int = 0
     high_level_convergences: int = 0
     h_cache_reuses: int = 0
 
@@ -718,6 +748,10 @@ class GenerationReasoningSummary:
         self.total_low_level_iters += sample.low_level_iters_total
         if sample.halted_by_safety_cap:
             self.safety_halts += 1
+        if sample.halted_by_drift_guard:
+            self.drift_guard_halts += 1
+        if sample.halted_by_iteration_cap:
+            self.iteration_cap_halts += 1
         if sample.converged_high_level:
             self.high_level_convergences += 1
         if sample.h_reused_from_cache:
@@ -950,7 +984,7 @@ class HierarchicalRecursiveReasoner:
                 drift = self._metric.relative_change(z, z_baseline)
                 if drift > cfg.max_drift_relative:
                     z = z_baseline
-                    stats.halted_by_safety_cap = True
+                    stats.halted_by_drift_guard = True
                     break
                 if (
                     l_step + 1 >= cfg.minimum_low_level_iters
@@ -958,7 +992,7 @@ class HierarchicalRecursiveReasoner:
                 ):
                     break
                 if total_layer_calls >= cfg.safety_max_total_iterations:
-                    stats.halted_by_safety_cap = True
+                    stats.halted_by_iteration_cap = True
                     break
 
             if stats.halted_by_safety_cap:
@@ -977,7 +1011,7 @@ class HierarchicalRecursiveReasoner:
             drift = self._metric.relative_change(z, z_baseline)
             if drift > cfg.max_drift_relative:
                 z = z_baseline
-                stats.halted_by_safety_cap = True
+                stats.halted_by_drift_guard = True
                 break
             if (
                 h_step + 1 >= cfg.minimum_high_level_iters
@@ -986,19 +1020,21 @@ class HierarchicalRecursiveReasoner:
                 stats.converged_high_level = True
                 break
             if total_layer_calls >= cfg.safety_max_total_iterations:
-                stats.halted_by_safety_cap = True
+                stats.halted_by_iteration_cap = True
                 break
 
         refinement_for_cache = (z - z_baseline).detach()
 
         if cfg.diagnostic_logging:
             self._logger.debug(
-                "HRM token: h_iters=%d l_iters=%d converged=%s safety=%s "
-                "h_change=%.3e l_change=%.3e h_reused=%s",
+                "HRM token: h_iters=%d l_iters=%d converged=%s "
+                "drift_halt=%s cap_halt=%s h_change=%.3e l_change=%.3e "
+                "h_reused=%s",
                 stats.high_level_iters,
                 stats.low_level_iters_total,
                 stats.converged_high_level,
-                stats.halted_by_safety_cap,
+                stats.halted_by_drift_guard,
+                stats.halted_by_iteration_cap,
                 stats.final_high_level_change,
                 stats.final_low_level_change,
                 stats.h_reused_from_cache,
@@ -1317,12 +1353,14 @@ class ResultRenderer:
         )
         self._logger.info(
             "%s: avg_h=%.2f avg_l=%.2f h_converged=%d safety_halts=%d "
-            "h_cache_reuses=%d",
+            "(drift=%d cap=%d) h_cache_reuses=%d",
             s.reasoning_label,
             avg_h,
             avg_l,
             summary.high_level_convergences,
             summary.safety_halts,
+            summary.drift_guard_halts,
+            summary.iteration_cap_halts,
             summary.h_cache_reuses,
         )
         out = sys.stdout

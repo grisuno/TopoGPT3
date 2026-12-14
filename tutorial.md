@@ -235,11 +235,11 @@ During training, the console prints metrics like:
 What these mean:
 
 - **loss / acc**: standard language modeling metrics.
-- **rank**: dominant subspace dimension (stable at 16 is good).
-- **W**: net angular drift. Bounded values suggest coherent phase evolution.
-- **Delta_F**: Fisher spectral gap. Positive values indicate a stable functional subspace.
+- **rank**: dominant subspace dimension. A stable rank is a descriptive fact, not by itself evidence of learned structure.
+- **W**: net angular drift, in turns, accumulated over an open checkpoint path. It is gauge-dependent and **not a winding number**: |W| < 1 means that no complete turn was made. Bounded values alone do not imply coherent phase evolution.
+- **Delta_F**: Fisher spectral gap. Positivity is generic for distinct eigenvalues; read the normalized gap and the Marchenko-Pastur comparison, not the sign alone.
 
-These diagnostics are observational, not rigorous invariants. Use them to understand optimization structure beyond scalar loss.
+These diagnostics are observational, not rigorous invariants. Use them to understand optimization structure beyond scalar loss, and pair each one with its control (initialization spectrum, random-weight ablation, surrogate path, or null spectrum) before drawing a structural conclusion.
 
 ---
 

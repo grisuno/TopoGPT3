@@ -147,6 +147,13 @@ class TopoGPT2Config:
     )
     FILTER_ENABLE_DEDUP: bool = True  # skip files with identical content hash
 
+    # --- Algebra espectral (especificacion operativa del manuscrito) ---
+    # 'hamilton': producto de Hamilton completo entre los 4 componentes.
+    # 'tying':    producto componente a componente (capa real con tying
+    #             estructurado). Las activaciones se llevan siempre en layout
+    #             split (4 grupos reales concatenados) y el bloque base es n=4.
+    SPECTRAL_ALGEBRA: str = "hamilton"
+
     # --- Quantization for inference (6GB VRAM) ---
     QUANTIZE_EMBEDDINGS: bool = True  # int8 on embed + lm_head
     QUANTIZE_FFN: bool = False  # int4 on FFN weights (experimental)
@@ -240,6 +247,9 @@ class TopoGPT2Config:
                 setattr(self, k, v)
 
         assert self.D_MODEL % 4 == 0, "D_MODEL debe ser divisible por 4 (cuaterniones)"
+        assert self.SPECTRAL_ALGEBRA in ("hamilton", "tying"), (
+            "SPECTRAL_ALGEBRA debe ser 'hamilton' o 'tying'"
+        )
         assert self.D_MODEL % self.N_HEADS == 0, (
             "D_MODEL debe ser divisible por N_HEADS"
         )
@@ -341,14 +351,29 @@ class QuaternionLinear(nn.Module):
     - x = xw + xx*i + xy*j + xz*k  (cuaternión de entrada)
     - out = W * x  (producto de Hamilton extendido a vectores)
 
+    Especificación algebraica: la entrada se lleva en representación
+    *split* (cuatro grupos reales concatenados) y el bloque base es n=4.
+    Con ``algebra='hamilton'`` el producto mezcla componentes según la regla
+    de Hamilton; con ``algebra='tying'`` cada salida es ``W_c x_c``, es decir,
+    una capa real con un patrón de tying estructurado por componente.
+
     Parámetros: 4 matrices reales de forma [out_q, in_q]
     """
 
-    def __init__(self, in_features: int, out_features: int, bias: bool = True):
+    def __init__(
+        self,
+        in_features: int,
+        out_features: int,
+        bias: bool = True,
+        algebra: str = "hamilton",
+    ):
         super().__init__()
+        if algebra not in ("hamilton", "tying"):
+            raise ValueError(f"algebra desconocida: {algebra!r}")
         assert in_features % 4 == 0 and out_features % 4 == 0
         self.in_q = in_features // 4
         self.out_q = out_features // 4
+        self.algebra = algebra
 
         # 4 componentes del cuaternión de pesos
         self.Ww = nn.Linear(self.in_q, self.out_q, bias=False)
@@ -370,10 +395,16 @@ class QuaternionLinear(nn.Module):
             x[..., 3 * d :],
         )
         # Producto de Hamilton: W * x
-        ow = self.Ww(xw) - self.Wx(xx) - self.Wy(xy) - self.Wz(xz)
-        ox = self.Ww(xx) + self.Wx(xw) + self.Wy(xz) - self.Wz(xy)
-        oy = self.Ww(xy) - self.Wx(xz) + self.Wy(xw) + self.Wz(xx)
-        oz = self.Ww(xz) + self.Wx(xy) - self.Wy(xx) + self.Wz(xw)
+        if self.algebra == "tying":
+            ow = self.Ww(xw)
+            ox = self.Wx(xx)
+            oy = self.Wy(xy)
+            oz = self.Wz(xz)
+        else:
+            ow = self.Ww(xw) - self.Wx(xx) - self.Wy(xy) - self.Wz(xz)
+            ox = self.Ww(xx) + self.Wx(xw) + self.Wy(xz) - self.Wz(xy)
+            oy = self.Ww(xy) - self.Wx(xz) + self.Wy(xw) + self.Wz(xx)
+            oz = self.Ww(xz) + self.Wx(xy) - self.Wy(xx) + self.Wz(xw)
         out = torch.cat([ow, ox, oy, oz], dim=-1)
         return out + self.bias if self.bias is not None else out
 
@@ -401,12 +432,26 @@ class QuaternionSpectralLayer(nn.Module):
         Pz = Ww·Xz + Wx·Xy - Wy·Xx + Wz·Xw
 
     Cada Wc es un kernel complejo (partes real e imaginaria independientes).
+
+    Especificación algebraica (manuscrito §0.2): activaciones en layout
+    *split* (cuatro grupos reales concatenados), bloque base n=4, y
+    ``algebra='hamilton'`` para el producto de Hamilton completo o
+    ``algebra='tying'`` para el producto componente a componente.
     """
 
     def __init__(
-        self, in_q: int, out_q: int, grid_h: int, grid_w: int, init_scale: float = 0.02
+        self,
+        in_q: int,
+        out_q: int,
+        grid_h: int,
+        grid_w: int,
+        init_scale: float = 0.02,
+        algebra: str = "hamilton",
     ):
         super().__init__()
+        if algebra not in ("hamilton", "tying"):
+            raise ValueError(f"algebra desconocida: {algebra!r}")
+        self.algebra = algebra
         self.in_q = in_q
         self.out_q = out_q
         self.grid_h = grid_h
@@ -468,11 +513,18 @@ class QuaternionSpectralLayer(nn.Module):
             for xc, X in (("w", Xw), ("x", Xx), ("y", Xy), ("z", Xz)):
                 C[(wc, xc)] = self._contract(W, X)
 
-        # Producto de Hamilton en dominio de frecuencia
-        Pw = C[("w", "w")] - C[("x", "x")] - C[("y", "y")] - C[("z", "z")]
-        Px = C[("w", "x")] + C[("x", "w")] + C[("y", "z")] - C[("z", "y")]
-        Py = C[("w", "y")] - C[("x", "z")] + C[("y", "w")] + C[("z", "x")]
-        Pz = C[("w", "z")] + C[("x", "y")] - C[("y", "x")] + C[("z", "w")]
+        # Producto de Hamilton en dominio de frecuencia (o tying componente a
+        # componente: capa real con patrón estructurado).
+        if self.algebra == "tying":
+            Pw = C[("w", "w")]
+            Px = C[("x", "x")]
+            Py = C[("y", "y")]
+            Pz = C[("z", "z")]
+        else:
+            Pw = C[("w", "w")] - C[("x", "x")] - C[("y", "y")] - C[("z", "z")]
+            Px = C[("w", "x")] + C[("x", "w")] + C[("y", "z")] - C[("z", "y")]
+            Py = C[("w", "y")] - C[("x", "z")] + C[("y", "w")] + C[("z", "x")]
+            Pz = C[("w", "z")] + C[("x", "y")] - C[("y", "x")] + C[("z", "w")]
 
         # IFFT2 y recombinar
         ow = torch.fft.irfft2(Pw, s=(self.grid_h, self.grid_w))
@@ -520,14 +572,25 @@ class SpectralAutoencoder(nn.Module):
         self.dec_ki = nn.Parameter(torch.randn(n_freq) * init_s)
 
         # Proyección al latente y de vuelta
-        self.enc_proj = QuaternionLinear(d, d_lat)
-        self.dec_proj = QuaternionLinear(d_lat, d)
+        self.enc_proj = QuaternionLinear(
+            d, d_lat, algebra=config.SPECTRAL_ALGEBRA
+        )
+        self.dec_proj = QuaternionLinear(
+            d_lat, d, algebra=config.SPECTRAL_ALGEBRA
+        )
 
         # --- Spectral 2D sobre el grid del toro: in/out_q = d_q, grid = r×a ---
         # Los 'out_q' en la segunda capa son iguales para reconstruir
         self.torus_spectral = nn.ModuleList(
             [
-                QuaternionSpectralLayer(d_q, d_q, r, a, init_scale=init_s)
+                QuaternionSpectralLayer(
+                    d_q,
+                    d_q,
+                    r,
+                    a,
+                    init_scale=init_s,
+                    algebra=config.SPECTRAL_ALGEBRA,
+                )
                 for _ in range(config.NUM_SPECTRAL_LAYERS)
             ]
         )
@@ -611,7 +674,9 @@ class QuaternionTorusBrain(nn.Module):
 
         # Proyección al espacio de ángulos del toro (2 ángulos × 2 = 4 salidas para Q)
         self.torus_proj = nn.Sequential(
-            QuaternionLinear(d_model, d_model),
+            QuaternionLinear(
+                d_model, d_model, algebra=config.SPECTRAL_ALGEBRA
+            ),
             nn.GELU(),
             nn.Linear(d_model, 4),  # [phi1, phi2, r_scale, dummy]
         )
@@ -624,7 +689,9 @@ class QuaternionTorusBrain(nn.Module):
         self.edge_quat = nn.Parameter(torch.randn(4, 4) * 0.1)  # [n_edge_types, 4]
 
         # Red de nodo post-message-passing
-        self.node_net = QuaternionLinear(d_model, d_model)
+        self.node_net = QuaternionLinear(
+            d_model, d_model, algebra=config.SPECTRAL_ALGEBRA
+        )
 
         # Proyección final desde nodo-pool al espacio de salida
         self.readout = nn.Sequential(

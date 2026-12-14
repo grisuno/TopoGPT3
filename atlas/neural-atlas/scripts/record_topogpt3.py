@@ -7,6 +7,7 @@ recording (JSON + little-endian fp16) per example prompt.
 
 Usage:
     python atlas/neural-atlas/scripts/record_topogpt3.py
+    python atlas/neural-atlas/scripts/record_topogpt3.py --checkpoint checkpoints_topogpt3/last
     python atlas/neural-atlas/scripts/record_topogpt3.py --tokens 3
 """
 
@@ -70,7 +71,18 @@ def sample(t: torch.Tensor, rows: int = 16, cols: int = 16) -> list[float]:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--weights", default=str(REPO / "topogpt3.weights"))
+    ap.add_argument(
+        "--checkpoint",
+        default=None,
+        help="safetensors file or checkpoint dir (overrides --weights)",
+    )
     ap.add_argument("--scale", default="small")
+    ap.add_argument(
+        "--algebra",
+        choices=("hamilton", "tying"),
+        default="hamilton",
+        help="spectral algebra of the model being recorded",
+    )
     ap.add_argument("--tokens", type=int, default=4, help="generated tokens per example")
     ap.add_argument("--out", default=str(DATA))
     args = ap.parse_args()
@@ -80,10 +92,24 @@ def main() -> int:
     torch.manual_seed(0)
     cfg = TopoGPT2Config(SCALE=args.scale, DEVICE="cpu")
     cfg.DROPOUT = 0.0
+    cfg.SPECTRAL_ALGEBRA = args.algebra
     model = TopoGPT2(cfg).cpu()
-    sd = load_tg3w(Path(args.weights))
+    if args.checkpoint:
+        from safetensors.torch import load_file
+
+        ckpt = Path(args.checkpoint)
+        if ckpt.is_dir():
+            ckpt = ckpt / "model.safetensors"
+        sd = load_file(str(ckpt))
+        source = str(ckpt)
+    else:
+        sd = load_tg3w(Path(args.weights))
+        source = args.weights
     missing, unexpected = model.load_state_dict(sd, strict=False)
-    print(f"[record] weights {args.weights}: missing={len(missing)} unexpected={len(unexpected)}")
+    print(
+        f"[record] weights {source}: missing={len(missing)} "
+        f"unexpected={len(unexpected)}"
+    )
     model.eval()
 
     D = cfg.D_MODEL
@@ -153,7 +179,6 @@ def main() -> int:
     }
 
     # --- weight samples ---------------------------------------------------
-    l0 = "layers.0."
     crop_sources: dict[str, list[torch.Tensor]] = {
         "embed_tokens": [model.token_embed.weight],
         "lm_head": [model.token_embed.weight],
@@ -248,6 +273,9 @@ def main() -> int:
             "torus_angular_bins": cfg.TORUS_ANGULAR_BINS,
             "spectral_layers": cfg.NUM_SPECTRAL_LAYERS,
             "spectral_latent_dim": cfg.SPECTRAL_LATENT_DIM,
+            "spectral_algebra": cfg.SPECTRAL_ALGEBRA,
+            "algebra_activations": "split",
+            "algebra_block_n": 4,
             "memory_tokens": cfg.N_MEMORY_TOKENS,
         },
         "tie_word_embeddings": True,

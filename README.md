@@ -115,7 +115,7 @@ Open [`atlas/index.html`](atlas/index.html) directly in a browser. To regenerate
 it from `topogpt3.weights`:
 
 ```
-python atlas/neural-atlas/scripts/record_topogpt3.py
+python atlas/neural-atlas/scripts/record_topogpt3.py --checkpoint checkpoints_topogpt3/last
 cd atlas/neural-atlas && npm ci && npm run build
 cp index.html ../index.html
 ```
@@ -847,7 +847,7 @@ Shared math lives in `topogpt3/rewards.py` (`grpo_loss`, `dpo_loss_fn`,
 │   ├── samplers.py            sampler registry (standard / HRM)
 │   ├── sandbox.py             sandboxed test executor
 │   ├── analysis.py            pass@k / metrics reporting
-│   └── diag_static.py         static checkpoint diagnostics (kappa, delta, winding, context-length)
+│   └── diag_static.py         static checkpoint diagnostics (kappa, delta, angular drift, context-length)
 ├── atlas/                     offline 3D model explorer (see "TopoGPT3 Atlas")
 │   ├── export_atlas.py        weights + inference trace -> embedded JSON
 │   ├── template.html          viewer source (canvas graph, inspector, timeline)

@@ -22,6 +22,8 @@ Instead of four real multiplications per complex multiplication, TopoGPT3 uses a
 
 Quaternions are a number system that extends complex numbers. TopoGPT3 borrows ideas from quaternion algebra to build layers that are more parameter-efficient than standard real-valued layers of the same capacity.
 
+Operationally, activations are carried in a *split* layout (four real channel groups), the base block is n=4, and the spectral product follows Hamilton's rule by default; `SPECTRAL_ALGEBRA="tying"` switches to a componentwise product (a real layer with structured tying). The 24.5M figure counts real scalars stored, so a complex weight counts as two.
+
 The result is a transformer that packs more representational structure into fewer parameters.
 
 ## 3. Grassmannian Diagnostics
@@ -31,8 +33,8 @@ During training, TopoGPT3 does more than track loss and accuracy. It periodicall
 From this inspection, it computes:
 
 - **Phase alignment**: How the angle of dominant kernels changes between optimization steps.
-- **Angular drift (W)**: A winding-like statistic that measures accumulated directional transport in phase space.
-- **Fisher spectral gap (Delta_F)**: The separation between the dominant and subdominant modes of the empirical Fisher information matrix.
+- **Angular drift (W)**: Net accumulated phase angle in turns over an open path. It is **not a winding number** and is gauge-dependent; |W| < 1 means no completed turn.
+- **Fisher spectral gap (Delta_F)**: The separation between the dominant and subdominant modes of the empirical Fisher information matrix. Positivity alone is generic; it needs normalization and a null comparison.
 - **Dominant rank (r)**: The effective dimensionality of the most important learned subspace.
 
 These diagnostics reveal how the model's internal organization evolves, even when scalar loss has plateaued.
