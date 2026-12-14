@@ -886,6 +886,27 @@ class RotaryEmbedding(nn.Module):
         self.yarn_factor = factor
         self.yarn_orig_max = orig_max
 
+    def set_yarn(self, factor: float, orig_max: int, base: int = 10000) -> None:
+        """Idempotent YaRN: recompute inv_freq from the base formula, then scale.
+
+        Unlike ``enable_yarn`` (which rescales the current, possibly already
+        scaled and checkpoint-restored ``inv_freq``), repeated calls never
+        compound. ``factor <= 1`` restores the plain RoPE frequencies.
+        """
+        from .yarn import YaRNConfig, yarn_scale_inv_freq
+
+        d_head = self.inv_freq.numel() * 2
+        device = self.inv_freq.device
+        plain = 1.0 / (
+            base ** (torch.arange(0, d_head, 2, device=device).float() / d_head)
+        )
+        cfg = YaRNConfig(factor=factor, orig_max=orig_max, enabled=factor > 1.0)
+        with torch.no_grad():
+            self.inv_freq.copy_(yarn_scale_inv_freq(plain, d_head, cfg))
+        self.yarn_factor = factor
+        self.yarn_orig_max = orig_max
+        self._build_cache(self._cos_cache.shape[0])
+
     def _build_cache(self, seq_len: int):
         device = self.inv_freq.device
         t = torch.arange(seq_len, device=device).float()

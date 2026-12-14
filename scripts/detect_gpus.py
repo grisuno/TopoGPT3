@@ -15,36 +15,19 @@ import argparse
 import json
 import os
 import sys
+from pathlib import Path
 
 os.environ.setdefault("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import torch
-
-
-def detect() -> dict:
-    """Return {"devices": [...], "big": idx, "small": idx} in PCI bus order."""
-    if not torch.cuda.is_available():
-        return {"devices": [], "big": None, "small": None,
-                "error": "CUDA not available in this interpreter"}
-    devices = []
-    for i in range(torch.cuda.device_count()):
-        p = torch.cuda.get_device_properties(i)
-        devices.append({
-            "index": i,
-            "name": p.name,
-            "vram_mib": p.total_memory // (1024 * 1024),
-            "capability": f"sm{p.major}{p.minor}",
-            "pci_bus_id": getattr(p, "pci_bus_id", None),
-        })
-    by_mem = sorted(devices, key=lambda d: d["vram_mib"])
-    return {"devices": devices, "big": by_mem[-1]["index"], "small": by_mem[0]["index"]}
+from topogpt3.devices import detect_gpus  # noqa: E402
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--export", action="store_true", help="print shell export lines")
     args = ap.parse_args()
-    info = detect()
+    info = detect_gpus()
     if args.export:
         if info["big"] is None:
             print(f"echo 'detect_gpus: {info.get('error')}' >&2")

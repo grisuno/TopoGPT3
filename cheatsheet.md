@@ -16,6 +16,11 @@ Project URL: [https://github.com/grisuno/TopoGPT3](https://github.com/grisuno/To
 | `topogpt3-train --prepare-data` | Download and tokenize all datasets |
 | `topogpt3-train --train --start-tier 2` | Start training from tier 2 |
 | `topogpt3-train --eval-holdout` | Evaluate on the combined holdout set |
+| `topogpt3-train --train --long-ctx --ce-chunk 1024` | Curriculum + long-context phases (8k/16k/32k) |
+| `topogpt3-train --train --ddp --seq-lens 32768,16384` | Asymmetric DDP 2:1 (run under `torchrun`) |
+| `python scripts/probe_ctx.py --device cuda:0 --seq-len 4096 --chunk-ce on` | Peak memory / tok/s at a context |
+| `python scripts/probe_ctx.py --device cuda:0 --binary-search` | Max trainable context |
+| `python eval/diag_static.py --context-diagnostic` | Fisher gap + phase delta vs context |
 
 ### Standard Inference
 

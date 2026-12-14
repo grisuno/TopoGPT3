@@ -54,6 +54,34 @@ train-tier2: ## Start training from tier 2
 eval-holdout: ## Evaluate on combined holdout
 	$(PY) -m topogpt3 train --eval-holdout
 
+# ── Long context / DDP (plans/longctx_ddp.md) ────────────────────────────────
+
+DEV             ?= cuda:0
+SEQ             ?= 4096
+CE_CHUNK        ?= 1024
+LONGCTX_ARGS    ?=
+DDP_ARGS        ?=
+
+probe-ctx: ## Memory/context probe (DEV=cuda:0 SEQ=4096)
+	$(PY) scripts/probe_ctx.py --device $(DEV) --seq-len $(SEQ) --chunk-ce on --ce-chunk $(CE_CHUNK)
+
+probe-ctx-search: ## Binary-search max trainable context (DEV=cuda:0)
+	$(PY) scripts/probe_ctx.py --device $(DEV) --binary-search --chunk-ce on --ce-chunk $(CE_CHUNK)
+
+train-long: ## Long-context phases after the curriculum
+	$(PY) -m topogpt3.train --train --long-ctx --ce-chunk $(CE_CHUNK) --device $(DEV) $(LONGCTX_ARGS)
+
+train-ddp: ## Asymmetric DDP 2:1 via torchrun (L_BIG/L_SMALL env)
+	bash scripts/train_ddp.sh $(DDP_ARGS)
+
+diag-ctx: ## Context-length diagnostic of the last checkpoint
+	$(PY) eval/diag_static.py --context-diagnostic
+
+test-longctx: ## Long-context test subset
+	$(PY) -m pytest tests/test_chunked_ce.py tests/test_window_attention.py \
+		tests/test_asymmetric_shard.py tests/test_yarn.py \
+		tests/test_lm_loss_module.py -v --tb=short
+
 # ── Advanced training (LoRA / RL / distill / agent) ──────────────────────────
 
 CHAT_DIR      := data/chat

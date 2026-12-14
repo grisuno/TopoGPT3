@@ -47,6 +47,7 @@ CLI
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import logging
 import math
@@ -54,17 +55,20 @@ import os
 import sys
 import time
 from collections import deque
+from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import numpy as np
 import torch
+import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
 
-from .losses import chunked_head_ce
+from .devices import rank_device_index
+from .losses import LMLossModule, chunked_head_ce
 from .model import (
     BPETokenizer,
     QuaternionSpectralLayer,
@@ -174,6 +178,30 @@ class TopoGPT3Config:
     ATTN_BACKEND: str = "block"   # ventana: block | flex | dense (ver topogpt3/attention.py)
     OPTIM: str = "adamw"   # adamw | adamw8bit (requiere el extra opcional bitsandbytes)
     DATALOADER_WORKERS: int = 2   # 0 = carga en el proceso principal
+
+    # --- Fases long-context (--long-ctx), despues del curriculum ---
+    # Se entrenan sobre el tier LONGCTX_TIER (codigo real, ficheros largos).
+    # MAX_SEQ_LEN del modelo sigue siendo max(TIER_SEQ_LEN) (compatibilidad de
+    # checkpoints: RoPE reconstruye su cache bajo demanda, sin pesos nuevos).
+    LONGCTX_TIER: int = 3
+    LONGCTX_SEQ_LENS: Tuple[int, ...] = (8192, 16384, 32768)
+    LONGCTX_EPOCHS: Tuple[int, ...] = (1, 1, 1)
+    # Ventana y MEMORY_SEGMENT_LEN por fase (escalan con el contexto).
+    LONGCTX_WINDOWS: Tuple[int, ...] = (1024, 2048, 4096)
+    # YaRN: con ventana deslizante la distancia relativa maxima es la ventana,
+    # asi que el factor por defecto (0 = auto) es W / max(TIER_SEQ_LEN).
+    LONGCTX_YARN_FACTOR: float = 0.0
+    LONGCTX_DIAG: bool = True            # Fisher gap + delta antes/despues de cada fase
+    LONGCTX_DIAG_BATCHES: int = 4        # batches (gradientes) para Sigma_F en el diag
+    LONGCTX_DELTA_MIN: float = 0.01      # gate de colapso de fase (T5.3)
+    LONGCTX_ENABLED: bool = False        # --long-ctx: corre las fases tras el curriculum
+    LONGCTX_REPORT: str = "plans/longctx_report.md"
+
+    # --- DDP asimetrico (Fase 4) ---
+    DDP: bool = False
+    # Longitudes por rank, en orden de rank (0 = GPU grande): (32768, 16384).
+    SEQ_LENS: Tuple[int, ...] = ()
+    DDP_TIMEOUT_MIN: int = 30
 
     def build_topogpt2_config(self, max_seq_len: int,
                               attn_window: Optional[int] = None) -> TopoGPT2Config:
@@ -369,10 +397,17 @@ class GrassmannianTracker:
             by = by.to(device, non_blocking=True)
             model.zero_grad(set_to_none=True)
             try:
-                logits, _, _ = model(bx)
-                loss = F.cross_entropy(
-                    logits.view(-1, vocab_size), by.view(-1)
-                )
+                if getattr(self.config, "CE_CHUNK", 0) > 0:
+                    # Misma CE media, sin materializar [B, L, V] (contexto largo).
+                    hidden, _, _ = model(bx, return_hidden=True)
+                    loss_sum, _, n_tok = chunked_head_ce(
+                        hidden, by, model.lm_head, chunk=self.config.CE_CHUNK)
+                    loss = loss_sum / max(n_tok, 1)
+                else:
+                    logits, _, _ = model(bx)
+                    loss = F.cross_entropy(
+                        logits.view(-1, vocab_size), by.view(-1)
+                    )
                 loss.backward()
             except RuntimeError as exc:
                 self.logger.warning(f"Fisher backward fallido: {exc}")
@@ -647,6 +682,14 @@ class EfficiencyMetrics:
         return n
 
     @torch.no_grad()
+    def _forward_no_grad(self, bx: torch.Tensor) -> None:
+        """Forward sin grafo autograd. Con CE_CHUNK > 0 se omite la cabeza
+        (logits [B, L, V] no caben a contexto largo); mide el cuerpo."""
+        if getattr(self.config, "CE_CHUNK", 0) > 0:
+            self.model(bx, return_hidden=True)
+        else:
+            self.model(bx)
+
     def measure_throughput(self, dataloader, vocab_size: int) -> Tuple[float, float]:
         """Devuelve (tokens_por_segundo, segundos_por_step)."""
         self.model.eval()
@@ -656,7 +699,7 @@ class EfficiencyMetrics:
         warmup_done = False
         for bx, by in dataloader:
             bx = bx.to(device, non_blocking=True)
-            self.model(bx)
+            self._forward_no_grad(bx)
             if "cuda" in device:
                 torch.cuda.synchronize()
             warmup_done = True
@@ -670,7 +713,7 @@ class EfficiencyMetrics:
             if seen >= n_batches:
                 break
             bx = bx.to(device, non_blocking=True)
-            self.model(bx)
+            self._forward_no_grad(bx)
             total_tokens += int(bx.numel())
             seen += 1
         if "cuda" in device:
@@ -1050,6 +1093,51 @@ class BlockTokenDataset(torch.utils.data.Dataset):
         y = torch.from_numpy(block[1:])
         return x, y
 
+    def __getstate__(self) -> Dict[str, Any]:
+        """Pickle a memmap by path (spawned DataLoader workers reopen it)
+        instead of serialising the whole token array."""
+        state = dict(self.__dict__)
+        tok = state["tokens"]
+        if isinstance(tok, np.memmap) and getattr(tok, "filename", None):
+            state["tokens"] = ("__memmap__", tok.filename, tok.dtype.str,
+                               tok.shape, int(tok.offset))
+        return state
+
+    def __setstate__(self, state: Dict[str, Any]) -> None:
+        tok = state["tokens"]
+        if isinstance(tok, tuple) and tok and tok[0] == "__memmap__":
+            _, path, dtype, shape, offset = tok
+            state["tokens"] = np.memmap(path, dtype=np.dtype(dtype), mode="r",
+                                        shape=tuple(shape), offset=offset)
+        self.__dict__.update(state)
+
+
+class AsymmetricShardDataset(BlockTokenDataset):
+    """Disjoint, contiguous, deterministic per-rank shards of a token stream.
+
+    The stream is cut into super-blocks of ``sum(shard_lens)`` tokens. Rank
+    ``r`` reads ``shard_lens[r]`` tokens starting at offset
+    ``sum(shard_lens[:r])`` inside every super-block (plus one token for the
+    shifted target). Every rank therefore has exactly the same number of
+    items, ``(len(tokens) - 1) // sum(shard_lens)``, which keeps the number
+    of optimizer steps identical across ranks (required by NCCL).
+
+    Example (``shard_lens=(32768, 16384)``): rank 0 (3060) gets tokens
+    ``[0, 32768)`` of each 49152-token super-block, rank 1 (2060) gets
+    ``[32768, 49152)``.
+    """
+
+    def __init__(self, tokens: np.memmap, shard_lens: Tuple[int, ...], rank: int):
+        super().__init__(tokens, shard_lens[rank])
+        self.super_len = int(sum(shard_lens))
+        self.offset = int(sum(shard_lens[:rank]))
+        self.n_blocks = max(0, (len(tokens) - 1) // self.super_len)
+
+    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, torch.Tensor]:
+        start = idx * self.super_len + self.offset
+        block = np.array(self.tokens[start:start + self.seq_len + 1], dtype=np.int64)
+        return torch.from_numpy(block[:-1]), torch.from_numpy(block[1:])
+
 
 # ============================================================================
 # CHECKPOINTING
@@ -1072,7 +1160,7 @@ class CheckpointStore:
         El argumento `tag` se conserva por compatibilidad pero se ignora: solo
         existe un checkpoint llamado `last` y los pesos en safetensors.
         """
-        from safetensors.torch import save_file as st_save
+        from safetensors.torch import save_model as st_save_model
         del tag
         out = self.root / "last"
         out.mkdir(parents=True, exist_ok=True)
@@ -1083,8 +1171,9 @@ class CheckpointStore:
         tmp_optim = optim_path.with_suffix(".pt.tmp")
         tmp_state = state_path.with_suffix(".json.tmp")
 
-        st_save({k: v.detach().cpu() for k, v in model.state_dict().items()},
-                str(tmp_model))
+        # save_model deduplica tensores con memoria compartida (weight tying
+        # lm_head <-> token_embed); save_file los rechaza.
+        st_save_model(model, str(tmp_model))
         torch.save(optimizer.state_dict(), tmp_optim)
         with open(tmp_state, "w", encoding="utf-8") as f:
             json.dump(state, f, indent=2, default=str)
@@ -1147,9 +1236,19 @@ class TopoGPT3Trainer:
     Al final del pipeline: eval en HOLDOUT *combinado* de los 4 tiers.
     """
 
-    def __init__(self, config: TopoGPT3Config, start_tier: Optional[int] = None):
+    def __init__(self, config: TopoGPT3Config, start_tier: Optional[int] = None,
+                 rank: int = 0, world_size: int = 1):
         self.config = config
+        self.rank = int(rank)
+        self.world_size = int(world_size)
+        self.is_ddp = bool(config.DDP)
+        self.ddp_loss: Optional[nn.Module] = None
+        # Progreso dentro del tier para reanudar DDP sin repetir batches.
+        self.resume_progress: Optional[Dict[str, Any]] = None
+        self._progress: Optional[Dict[str, Any]] = None
         self.logger = setup_logger("TopoGPT3", "INFO")
+        if self.rank != 0:
+            self.logger.setLevel(logging.WARNING)
         self.start_tier_explicit = start_tier is not None
         self.start_tier = 0 if start_tier is None else int(start_tier)
         if not (0 <= self.start_tier < len(config.TIER_NAMES)):
@@ -1199,6 +1298,53 @@ class TopoGPT3Trainer:
         self.tier_metrics: Dict[str, Dict[str, float]] = {}
 
     # ------------------------------------------------------------------
+    # DDP asimetrico (Fase 4)
+    # ------------------------------------------------------------------
+
+    def _device_index(self) -> int:
+        dev = self.config.DEVICE
+        return int(dev.split(":")[1]) if ":" in dev else torch.cuda.current_device()
+
+    def _barrier(self) -> None:
+        if self.is_ddp and dist.is_available() and dist.is_initialized():
+            dist.barrier()
+
+    def _tokens_per_optim_step(self) -> int:
+        """Tokens globales por step de optimizador: GRAD_ACCUM * B * sum(SEQ_LENS)."""
+        return (self.config.GRAD_ACCUM_STEPS * self.config.BATCH_SIZE
+                * int(sum(self.config.SEQ_LENS)))
+
+    def enable_ddp(self) -> None:
+        """Wrap loss+model in DDP. Call *after* loading the checkpoint on rank 0.
+
+        The DDP constructor broadcasts parameters from rank 0, so every rank
+        starts from the same weights without a manual broadcast.
+        """
+        if not self.is_ddp:
+            return
+        if len(self.config.SEQ_LENS) != self.world_size:
+            raise ValueError(
+                f"--seq-lens tiene {len(self.config.SEQ_LENS)} valores para "
+                f"world_size={self.world_size}")
+        device_ids = ([self._device_index()]
+                      if "cuda" in self.config.DEVICE else None)
+        self.ddp_loss = nn.parallel.DistributedDataParallel(
+            LMLossModule(self.model, self.config.CE_CHUNK),
+            device_ids=device_ids,
+            find_unused_parameters=True,
+            gradient_as_bucket_view=True,
+            broadcast_buffers=False,
+        )
+        # T4.2: DDP promedia gradientes sobre ranks. Con
+        # L_r = (world / T_step) * sum_loss_r, el promedio da exactamente
+        # la CE media por token global. T_step = GRAD_ACCUM*B*sum(SEQ_LENS).
+        self.ddp_scale = self.world_size / float(self._tokens_per_optim_step())
+        self.logger.info(
+            f"[ddp] rank={self.rank}/{self.world_size} "
+            f"device={self.config.DEVICE} seq_lens={self.config.SEQ_LENS} "
+            f"tokens/step={self._tokens_per_optim_step()}")
+
+    # ------------------------------------------------------------------
     # Preparacion de datos
     # ------------------------------------------------------------------
 
@@ -1218,31 +1364,44 @@ class TopoGPT3Trainer:
     # Loaders por tier
     # ------------------------------------------------------------------
 
-    def _build_loaders(self, tier_index: int) -> Tuple[
+    def _build_loaders(self, tier_index: int, seq_len: Optional[int] = None
+                       ) -> Tuple[
         torch.utils.data.DataLoader,
         torch.utils.data.DataLoader,
         torch.utils.data.DataLoader,
     ]:
         tier = self.config.TIER_NAMES[tier_index]
-        seq_len = self.config.TIER_SEQ_LEN[tier_index]
+        seq_len = self.config.TIER_SEQ_LEN[tier_index] if seq_len is None else seq_len
 
         train_tok = self.loader.open_memmap(tier, "train")
         val_tok = self.loader.open_memmap(tier, "val")
         hold_tok = self.loader.open_memmap(tier, "holdout")
 
-        train_ds = BlockTokenDataset(train_tok, seq_len)
+        # T4.1: en DDP cada rank lee su shard contiguo del mismo super-bloque.
+        if self.is_ddp:
+            train_ds = AsymmetricShardDataset(
+                train_tok, self.config.SEQ_LENS, self.rank)
+        else:
+            train_ds = BlockTokenDataset(train_tok, seq_len)
         val_ds = BlockTokenDataset(val_tok, seq_len)
         hold_ds = BlockTokenDataset(hold_tok, seq_len)
 
         bs = self.config.BATCH_SIZE
+        workers = max(0, int(self.config.DATALOADER_WORKERS))
+        # persistent_workers requiere al menos un worker.
+        common = dict(num_workers=workers, pin_memory="cuda" in self.config.DEVICE,
+                      persistent_workers=workers > 0)
         train_dl = torch.utils.data.DataLoader(
-            train_ds, batch_size=bs, shuffle=True, drop_last=True, num_workers=0
+            train_ds, batch_size=bs, shuffle=True, drop_last=True,
+            prefetch_factor=2 if workers > 0 else None, **common
         )
         val_dl = torch.utils.data.DataLoader(
-            val_ds, batch_size=bs, shuffle=False, drop_last=True, num_workers=0
+            val_ds, batch_size=bs, shuffle=False, drop_last=True,
+            prefetch_factor=2 if workers > 0 else None, **common
         )
         hold_dl = torch.utils.data.DataLoader(
-            hold_ds, batch_size=bs, shuffle=False, drop_last=True, num_workers=0
+            hold_ds, batch_size=bs, shuffle=False, drop_last=True,
+            prefetch_factor=2 if workers > 0 else None, **common
         )
         return train_dl, val_dl, hold_dl
 
@@ -1265,12 +1424,23 @@ class TopoGPT3Trainer:
     # Train loop por tier
     # ------------------------------------------------------------------
 
-    def _train_one_tier(self, tier_index: int) -> Optional[Dict[str, float]]:
-        tier = self.config.TIER_NAMES[tier_index]
-        epochs = self.config.TIER_EPOCHS[tier_index]
-        seq_len = self.config.TIER_SEQ_LEN[tier_index]
+    def _share_metrics(self, values: List[float]) -> List[float]:
+        """Broadcast scalars from rank 0 (eval solo corre en rank 0, T4.4)."""
+        if not self.is_ddp or not dist.is_available() or not dist.is_initialized():
+            return values
+        box = [values]
+        dist.broadcast_object_list(box, src=0)
+        return list(box[0])
+
+    def _train_one_tier(self, tier_index: int, seq_len: Optional[int] = None,
+                        epochs: Optional[int] = None,
+                        tag: Optional[str] = None) -> Optional[Dict[str, float]]:
+        tier = tag or self.config.TIER_NAMES[tier_index]
+        epochs = self.config.TIER_EPOCHS[tier_index] if epochs is None else epochs
+        seq_len = (self.config.TIER_SEQ_LEN[tier_index]
+                   if seq_len is None else seq_len)
         try:
-            train_dl, val_dl, hold_dl = self._build_loaders(tier_index)
+            train_dl, val_dl, hold_dl = self._build_loaders(tier_index, seq_len)
         except (FileNotFoundError, ValueError) as exc:
             self.logger.warning(
                 f"[{tier}] saltado: no hay datos preparados ({exc})."
@@ -1297,8 +1467,15 @@ class TopoGPT3Trainer:
         step_in_tier = 0
         last_val_loss = float("inf")
         last_val_acc = 0.0
+        hold_loss, hold_ppl, hold_acc = float("inf"), float("inf"), 0.0
+        eff: Dict[str, Any] = {}
 
         for epoch in range(1, epochs + 1):
+            prog = self.resume_progress
+            if (prog and prog.get("tier_index") == tier_index
+                    and epoch < int(prog.get("epoch", 0))):
+                self.logger.info(f"[{tier}] reanudando: epoca {epoch} ya completada.")
+                continue
             self.model.train()
             self.optimizer.zero_grad(set_to_none=True)
             running_loss = 0.0
@@ -1307,7 +1484,24 @@ class TopoGPT3Trainer:
             seen = 0
             batches_since_step = 0
 
-            for batch_idx, (bx, by) in enumerate(train_dl):
+            # Shuffle determinista por epoca: permite reanudar saltando batches.
+            if isinstance(train_dl.sampler, torch.utils.data.RandomSampler):
+                train_dl.sampler.generator = torch.Generator().manual_seed(
+                    self.config.RANDOM_SEED + 1000 * tier_index + epoch)
+
+            # T4.1 resume: saltar los batches ya consumidos de esta epoca.
+            skip = 0
+            if prog and prog.get("tier_index") == tier_index and prog.get("epoch") == epoch:
+                skip = int(prog.get("batch", 0))
+                batches_since_step = int(prog.get("accum", 0))
+                step_in_tier = skip // max(self.config.GRAD_ACCUM_STEPS, 1)
+                self.resume_progress = None
+                self.logger.info(
+                    f"[{tier}] reanudando epoca {epoch} desde batch {skip} "
+                    f"(accum={batches_since_step})")
+            batches = itertools.islice(iter(train_dl), skip, None)
+
+            for batch_idx, (bx, by) in enumerate(batches, start=skip):
                 if (self.config.MAX_TRAIN_BATCHES_PER_EPOCH > 0
                         and batch_idx >= self.config.MAX_TRAIN_BATCHES_PER_EPOCH):
                     break
@@ -1317,21 +1511,37 @@ class TopoGPT3Trainer:
                 lr = self._cosine_lr(step_in_tier, total_steps)
                 self._set_lr(lr)
 
+                last_micro = batches_since_step + 1 >= self.config.GRAD_ACCUM_STEPS
+                sync_ctx = (self.ddp_loss.no_sync()
+                            if self.is_ddp and not last_micro else nullcontext())
                 with torch.amp.autocast(
                     device_type=self.config.DEVICE.split(":")[0],
                     dtype=self.amp_dtype,
                     enabled=self.config.USE_AMP,
-                ):
-                    lm_loss, recon_loss, n_correct, n_tok = self._lm_loss(bx, by)
-                    loss = (lm_loss + self.base_cfg.AE_RECON_WEIGHT * recon_loss
-                            ) / self.config.GRAD_ACCUM_STEPS
+                ), sync_ctx:
+                    if self.is_ddp:
+                        lm_sum, aux, n_correct, n_tok = self.ddp_loss(bx, by)
+                        # T4.2: ver enable_ddp() para la formula completa.
+                        loss = self.ddp_scale * (
+                            lm_sum + self.base_cfg.AE_RECON_WEIGHT * aux * n_tok
+                        ) / self.config.GRAD_ACCUM_STEPS
+                        lm_log = float(lm_sum.detach().item()) / max(n_tok, 1)
+                    else:
+                        lm_loss, recon_loss, n_correct, n_tok = self._lm_loss(bx, by)
+                        loss = (lm_loss + self.base_cfg.AE_RECON_WEIGHT * recon_loss
+                                ) / self.config.GRAD_ACCUM_STEPS
+                        lm_log = float(lm_loss.item())
 
-                self.scaler.scale(loss).backward()
-                running_loss += float(lm_loss.item())
+                    self.scaler.scale(loss).backward()
+                running_loss += lm_log
                 running_correct += int(n_correct)
                 running_total += n_tok
                 seen += 1
                 batches_since_step += 1
+                self._progress = {
+                    "tier_index": tier_index, "epoch": epoch,
+                    "batch": batch_idx + 1, "accum": batches_since_step,
+                }
 
                 if batches_since_step >= self.config.GRAD_ACCUM_STEPS:
                     self.scaler.unscale_(self.optimizer)
@@ -1345,7 +1555,7 @@ class TopoGPT3Trainer:
                     step_in_tier += 1
                     batches_since_step = 0
 
-                    if self.global_step % self.config.GRASS_TRACK_EVERY == 0:
+                    if self.rank == 0 and self.global_step % self.config.GRASS_TRACK_EVERY == 0:
                         snap = self.tracker.snapshot(
                             self.model,
                             self.global_step,
@@ -1366,7 +1576,7 @@ class TopoGPT3Trainer:
                             f"lr={lr:.2e}"
                         )
 
-                if self.ckpt.should_save(self.config.CHECKPOINT_EVERY_MIN):
+                if self.rank == 0 and self.ckpt.should_save(self.config.CHECKPOINT_EVERY_MIN):
                     self.ckpt.save(
                         f"step_{self.global_step:07d}",
                         self.model, self.optimizer,
@@ -1375,7 +1585,13 @@ class TopoGPT3Trainer:
 
             avg_train = running_loss / max(seen, 1)
             train_acc = running_correct / max(running_total, 1)
-            val_loss, val_ppl, val_acc = self._evaluate(val_dl)
+            if self.rank == 0:
+                val_loss, val_ppl, val_acc = self._evaluate(val_dl)
+            else:
+                val_loss, val_ppl, val_acc = float("inf"), float("inf"), 0.0
+            val_loss, val_ppl, val_acc = self._share_metrics(
+                [val_loss, val_ppl, val_acc])
+            self._barrier()
             last_val_loss = val_loss
             last_val_acc = val_acc
             self.logger.info(
@@ -1385,26 +1601,35 @@ class TopoGPT3Trainer:
             )
 
         # Holdout: datos del tier que nunca se vieron durante entrenamiento ni en val
-        hold_loss, hold_ppl, hold_acc = self._evaluate(hold_dl)
+        if self.rank == 0:
+            hold_loss, hold_ppl, hold_acc = self._evaluate(hold_dl)
+        hold_loss, hold_ppl, hold_acc = self._share_metrics(
+            [hold_loss, hold_ppl, hold_acc])
+        self._barrier()
         self.logger.info(
             f"[tier={tier} HOLDOUT-no-visto] "
             f"hold_lm={hold_loss:.4f} hold_acc={hold_acc*100:.2f}% hold_ppl={hold_ppl:.2f}"
         )
 
         # Mediciones de eficiencia (perf/param, perf/FLOP, perf/BW)
-        eff = self.efficiency.compute(
-            dataloader=val_dl, vocab_size=self.base_cfg.VOCAB_SIZE,
-            val_loss=last_val_loss, val_ppl=math.exp(min(last_val_loss, 20.0)),
-            val_acc=last_val_acc,
-            batch_size=self.config.BATCH_SIZE, seq_len=seq_len,
-        )
-        self.logger.info(f"[tier={tier} EFFICIENCY] " + self.efficiency.format_log(eff))
+        if self.rank == 0:
+            eff = self.efficiency.compute(
+                dataloader=val_dl, vocab_size=self.base_cfg.VOCAB_SIZE,
+                val_loss=last_val_loss, val_ppl=math.exp(min(last_val_loss, 20.0)),
+                val_acc=last_val_acc,
+                batch_size=self.config.BATCH_SIZE, seq_len=seq_len,
+            )
+            self.logger.info(f"[tier={tier} EFFICIENCY] " + self.efficiency.format_log(eff))
+        self._barrier()
 
-        self.ckpt.save(
-            f"step_{self.global_step:07d}_end_{tier}",
-            self.model, self.optimizer,
-            self._state_dict(),
-        )
+        if self.rank == 0:
+            self._progress = None
+            self.ckpt.save(
+                f"step_{self.global_step:07d}_end_{tier}",
+                self.model, self.optimizer,
+                self._state_dict(),
+            )
+        self._barrier()
         return {
             "tier": tier,
             "val_loss": last_val_loss,
@@ -1480,6 +1705,8 @@ class TopoGPT3Trainer:
             "global_step": self.global_step,
             "completed_tiers": self.completed_tiers,
             "tier_metrics": self.tier_metrics,
+            "tier_progress": self._progress,
+            "world_size": self.world_size,
             "config": asdict(self.config),
             "saved_at": datetime.utcnow().isoformat(),
         }
@@ -1523,8 +1750,9 @@ class TopoGPT3Trainer:
         self.logger.info("=" * 70)
 
         # Snapshot inicial geometrico (referencia U_ref)
-        snap0 = self.tracker.snapshot(self.model, step=0)
-        self.logger.info("[grass init] " + self.tracker.format_log(snap0))
+        if self.rank == 0:
+            snap0 = self.tracker.snapshot(self.model, step=0)
+            self.logger.info("[grass init] " + self.tracker.format_log(snap0))
 
         for tier_index in range(effective_start, len(self.config.TIER_NAMES)):
             res = self._train_one_tier(tier_index)
@@ -1536,14 +1764,20 @@ class TopoGPT3Trainer:
                 self.completed_tiers.append(tier)
             self.tier_metrics[tier] = res
 
+        # Fase 5: contexto largo util (curriculum + YaRN + validacion de fase).
+        if self.config.LONGCTX_ENABLED:
+            self._run_longctx()
+
         # Generalizacion combinada: concatenamos todos los holdouts
-        self._eval_combined_holdout()
-        self.tracker.save(str(Path(self.config.CHECKPOINT_DIR) / "grass_history.jsonl"))
-        with open(Path(self.config.CHECKPOINT_DIR) / self.config.LOG_FILE, "w") as f:
-            json.dump({
-                "tier_metrics": self.tier_metrics,
-                "global_step": self.global_step,
-            }, f, indent=2)
+        if self.rank == 0:
+            self._eval_combined_holdout()
+            self.tracker.save(str(Path(self.config.CHECKPOINT_DIR) / "grass_history.jsonl"))
+            with open(Path(self.config.CHECKPOINT_DIR) / self.config.LOG_FILE, "w") as f:
+                json.dump({
+                    "tier_metrics": self.tier_metrics,
+                    "global_step": self.global_step,
+                }, f, indent=2)
+        self._barrier()
 
     def _eval_combined_holdout(self) -> None:
         self.logger.info("=" * 70)
@@ -1571,6 +1805,143 @@ class TopoGPT3Trainer:
             t: {"loss": l, "ppl": p, "acc": a} for t, (l, p, a) in results.items()
         }
         self.logger.info("=" * 70)
+
+    # ------------------------------------------------------------------
+    # Fase 5: contexto largo util (T5.1-T5.3)
+    # ------------------------------------------------------------------
+
+    def _apply_longctx_geometry(self, seq_len: int, window: int) -> float:
+        """Escala MAX_SEQ_LEN/ATTN_WINDOW/MEMORY_SEGMENT_LEN y aplica YaRN.
+
+        La ventana vive en cada MultiHeadAttention (se fija al construir), asi
+        que se actualiza capa a capa. ``set_yarn`` es idempotente: recalcula
+        desde la formula base de RoPE, sin componer factores entre fases.
+        """
+        orig_max = max(self.config.TIER_SEQ_LEN)
+        factor = (self.config.LONGCTX_YARN_FACTOR
+                  if self.config.LONGCTX_YARN_FACTOR > 0
+                  else max(1.0, window / max(orig_max, 1)))
+        cfg = self.model.config
+        cfg.MAX_SEQ_LEN = int(seq_len)
+        cfg.ATTN_WINDOW = int(window)
+        cfg.MEMORY_SEGMENT_LEN = int(window)
+        for layer in self.model.layers:
+            layer.attn.window_size = int(window)
+            layer.attn.rope.set_yarn(factor, orig_max)
+        return factor
+
+    def _context_diagnostic(self, val_dl, seq_len: int, window: int,
+                            yarn_factor: float) -> Dict[str, Any]:
+        """delta de fase + Fisher gap a un contexto dado (T5.3).
+
+        Reutiliza ``phase_discretization`` de eval/diag_static.py para que la
+        metrica sea exactamente la del diagnostico estandar del repo.
+        """
+        eval_dir = str(Path(__file__).resolve().parent.parent / "eval")
+        if eval_dir not in sys.path:
+            sys.path.insert(0, eval_dir)
+        from diag_static import phase_discretization  # noqa: PLC0415
+
+        K = GrassmannianTracker._stack_spectral_kernels(self.model)
+        d = phase_discretization(K, n_samples=512)
+        batches = list(itertools.islice(
+            val_dl, max(1, self.config.LONGCTX_DIAG_BATCHES)))
+        gap, kappa, r_eff, eigs = float("nan"), float("nan"), 0, torch.zeros(1)
+        if batches:
+            gap, eigs, r_eff = self.tracker.estimate_fisher_gap(
+                self.model, batches, vocab_size=self.base_cfg.VOCAB_SIZE,
+                r_target=self.base_cfg.D_MODEL // 4)
+            if eigs.numel() > 1:
+                kappa = float(eigs[0].item() / max(eigs[-1].item(), 1e-12))
+        return {
+            "ctx": seq_len, "window": window, "yarn": round(yarn_factor, 3),
+            "delta_max": d["delta_max"], "delta_mean": d["delta_mean"],
+            "fisher_gap": gap, "kappa_F": kappa, "r_eff": r_eff,
+            "val_loss": float("nan"),
+        }
+
+    def _append_longctx_report(self, row: Dict[str, Any]) -> None:
+        path = Path(self.config.LONGCTX_REPORT)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.write_text(
+                "# Long-context report (T5.3)\n\n"
+                "Gate: `delta_max < LONGCTX_DELTA_MIN` a ctx objetivo = fase en rojo.\n\n"
+                "| ctx | window | YaRN | delta_max | delta_mean | Fisher gap | "
+                "kappa_F | r_eff | val_loss |\n"
+                "|---|---|---|---|---|---|---|---|---|\n",
+                encoding="utf-8")
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(
+                f"| {row['ctx']} | {row['window']} | {row['yarn']} | "
+                f"{row['delta_max']:.4f} | {row['delta_mean']:.4f} | "
+                f"{row['fisher_gap']:.3e} | {row['kappa_F']:.3e} | "
+                f"{row['r_eff']} | {row['val_loss']:.4f} |\n")
+
+    def _run_longctx(self) -> None:
+        if self.config.CE_CHUNK <= 0:
+            self.logger.warning(
+                "[longctx] CE_CHUNK=0: el head completo [B,L,V] puede OOM; "
+                "usa --ce-chunk N.")
+        phases = list(zip(self.config.LONGCTX_SEQ_LENS,
+                          self.config.LONGCTX_EPOCHS,
+                          self.config.LONGCTX_WINDOWS))
+        tier_index = self.config.LONGCTX_TIER
+        self.logger.info("=" * 70)
+        self.logger.info(
+            f"[longctx] {len(phases)} fases sobre tier "
+            f"{self.config.TIER_NAMES[tier_index]}: {phases}")
+        for i, (seq_len, epochs, window) in enumerate(phases):
+            name = f"longctx:{seq_len}"
+            if name in self.completed_tiers:
+                self.logger.info(f"[longctx] {name} ya completada; se omite.")
+                continue
+            factor = self._apply_longctx_geometry(seq_len, window)
+            self.logger.info(
+                f"[longctx] fase {i+1}/{len(phases)} ctx={seq_len} "
+                f"window={window} yarn={factor:.3f} epochs={epochs}")
+            pre: Optional[Dict[str, Any]] = None
+            if self.rank == 0 and self.config.LONGCTX_DIAG:
+                try:
+                    _, val_dl, _ = self._build_loaders(tier_index, seq_len)
+                    pre = self._context_diagnostic(val_dl, seq_len, window, factor)
+                    self._append_longctx_report(pre)
+                    self.logger.info(f"[longctx diag pre] {pre}")
+                except Exception as exc:  # noqa: BLE001 - diag no debe tumbar el run
+                    self.logger.warning(f"[longctx] diagnostico pre fallido: {exc}")
+            self._barrier()
+
+            res = self._train_one_tier(
+                tier_index, seq_len=seq_len, epochs=epochs, tag=name)
+            if res is None:
+                self.logger.error(f"[longctx] {name}: sin datos; se detiene.")
+                break
+
+            post: Optional[Dict[str, Any]] = None
+            if self.rank == 0 and self.config.LONGCTX_DIAG:
+                try:
+                    _, val_dl, _ = self._build_loaders(tier_index, seq_len)
+                    post = self._context_diagnostic(val_dl, seq_len, window, factor)
+                    post["val_loss"] = float(res["val_loss"])
+                    self._append_longctx_report(post)
+                    self.logger.info(f"[longctx diag post] {post}")
+                except Exception as exc:  # noqa: BLE001
+                    self.logger.warning(f"[longctx] diagnostico post fallido: {exc}")
+            self._barrier()
+
+            gate = post if post is not None else pre
+            if gate is not None and gate["delta_max"] < self.config.LONGCTX_DELTA_MIN:
+                self.logger.error(
+                    f"[longctx] GATE 5 ROJO: delta_max={gate['delta_max']:.4f} < "
+                    f"{self.config.LONGCTX_DELTA_MIN} a ctx={seq_len}; se detiene.")
+                break
+            if self.rank == 0:
+                self.completed_tiers.append(name)
+                self.tier_metrics[name] = {
+                    "seq_len": seq_len, "window": window, "yarn": factor,
+                    "val_loss": res["val_loss"], "holdout_ppl": res["holdout_ppl"],
+                }
+            self._barrier()
 
 
 # ============================================================================
@@ -1605,7 +1976,41 @@ def parse_args() -> argparse.Namespace:
                    help="Head+CE por trozos de N posiciones (0 = legacy, logits completos).")
     p.add_argument("--device", type=str, default=None,
                    help="Override de device (cuda|cpu|cuda:0|...)")
+    p.add_argument("--long-ctx", action="store_true",
+                   help="Corre las fases de contexto largo (Fase 5) tras el curriculum.")
+    p.add_argument("--longctx-seq-lens", type=str, default=None,
+                   help="Override de LONGCTX_SEQ_LENS, p.ej. 8192,16384,32768.")
+    p.add_argument("--ddp", action="store_true",
+                   help="Entrenamiento DDP asimetrico 2:1 (requiere torchrun).")
+    p.add_argument("--seq-lens", type=str, default=None,
+                   help="Tokens por rank en DDP, p.ej. 32768,16384 (rank 0 = GPU grande).")
+    p.add_argument("--grad-accum", type=int, default=None,
+                   help="Override de GRAD_ACCUM_STEPS.")
+    p.add_argument("--batch-size", type=int, default=None,
+                   help="Override de BATCH_SIZE (micro-batch por rank).")
     return p.parse_args()
+
+
+def _init_ddp(cfg: TopoGPT3Config, args: argparse.Namespace) -> Tuple[int, int]:
+    """Init process group and pin this rank to its GPU (PCI order, T0.2/T4.5)."""
+    local_rank = int(os.environ.get("LOCAL_RANK", 0))
+    world_size = int(os.environ.get("WORLD_SIZE", 1))
+    if args.seq_lens:
+        cfg.SEQ_LENS = tuple(int(x) for x in args.seq_lens.split(","))
+    if len(cfg.SEQ_LENS) != world_size:
+        raise SystemExit(
+            f"--seq-lens necesita {world_size} valores (world_size), "
+            f"recibido {cfg.SEQ_LENS}")
+    backend = "nccl" if torch.cuda.is_available() else "gloo"
+    dist.init_process_group(backend=backend,
+                            timeout=timedelta(minutes=cfg.DDP_TIMEOUT_MIN))
+    if torch.cuda.is_available():
+        idx = rank_device_index(local_rank, world_size)
+        torch.cuda.set_device(idx)
+        cfg.DEVICE = f"cuda:{idx}"
+    else:
+        cfg.DEVICE = "cpu"
+    return local_rank, world_size
 
 
 def main() -> None:
@@ -1614,15 +2019,37 @@ def main() -> None:
     if args.device:
         cfg.DEVICE = args.device
     cfg.CE_CHUNK = max(0, int(args.ce_chunk))
+    cfg.LONGCTX_ENABLED = bool(args.long_ctx)
+    if args.longctx_seq_lens:
+        cfg.LONGCTX_SEQ_LENS = tuple(
+            int(x) for x in args.longctx_seq_lens.split(","))
+        cfg.LONGCTX_EPOCHS = tuple(1 for _ in cfg.LONGCTX_SEQ_LENS)
+        cfg.LONGCTX_WINDOWS = tuple(
+            min(4096, max(512, s // 8)) for s in cfg.LONGCTX_SEQ_LENS)
+    if args.grad_accum:
+        cfg.GRAD_ACCUM_STEPS = int(args.grad_accum)
+    if args.batch_size:
+        cfg.BATCH_SIZE = int(args.batch_size)
+    if cfg.LONGCTX_ENABLED and cfg.CE_CHUNK <= 0:
+        cfg.CE_CHUNK = 1024
+        print("[longctx] CE_CHUNK=0 -> usando --ce-chunk 1024", file=sys.stderr)
 
     if not (args.prepare_data or args.train or args.eval_holdout):
         print("Nada que hacer. Pasa --prepare-data, --train o --eval-holdout.",
               file=sys.stderr)
         sys.exit(1)
 
-    trainer = TopoGPT3Trainer(cfg, start_tier=args.start_tier)
+    rank, world_size = 0, 1
+    cfg.DDP = bool(args.ddp)
+    if cfg.DDP:
+        rank, world_size = _init_ddp(cfg, args)
+        rank = dist.get_rank()
+        world_size = dist.get_world_size()
 
-    if args.prepare_data:
+    trainer = TopoGPT3Trainer(cfg, start_tier=args.start_tier,
+                              rank=rank, world_size=world_size)
+
+    if args.prepare_data and rank == 0:
         trainer.prepare_all(force=args.force_prepare)
 
     ckpt_exists = (Path(cfg.CHECKPOINT_DIR) / "last" / "model.safetensors").exists()
@@ -1639,20 +2066,40 @@ def main() -> None:
         )
 
     if should_resume:
-        state = trainer.ckpt.load_latest(trainer.model, trainer.optimizer)
+        # T4.4: solo rank 0 toca disco; pesos, optimizador y estado llegan
+        # al resto por broadcast (el DDP constructor re-difunde parametros).
+        state, opt_state = None, None
+        if rank == 0:
+            state = trainer.ckpt.load_latest(trainer.model, trainer.optimizer)
+            opt_state = trainer.optimizer.state_dict()
+        payload = [state, opt_state]
+        if cfg.DDP:
+            dist.broadcast_object_list(payload, src=0)
+        state, opt_state = payload
+        if state is not None and rank != 0 and opt_state is not None:
+            trainer.optimizer.load_state_dict(opt_state)
         if state is not None:
             trainer.global_step = state.get("global_step", 0)
             trainer.completed_tiers = state.get("completed_tiers", [])
+            trainer.resume_progress = state.get("tier_progress")
             trainer.logger.info(
                 f"Auto-resume desde step={trainer.global_step} "
                 f"completed_tiers={trainer.completed_tiers}"
             )
 
+    # Checkpoint cargado: ahora DDP puede difundir parametros desde rank 0.
+    trainer.enable_ddp()
+
     if args.train:
         trainer.run()
 
     if args.eval_holdout:
-        trainer._eval_combined_holdout()
+        if rank == 0:
+            trainer._eval_combined_holdout()
+        trainer._barrier()
+
+    if cfg.DDP and dist.is_initialized():
+        dist.destroy_process_group()
 
 
 if __name__ == "__main__":

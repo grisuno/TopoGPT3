@@ -63,3 +63,34 @@ def chunked_head_ce(hidden: torch.Tensor, targets: torch.Tensor, head: nn.Linear
         n_correct = n_correct + correct
     n_tokens = int((targets != ignore_index).sum().item())
     return loss_sum, n_correct, n_tokens
+
+
+class LMLossModule(nn.Module):
+    """``forward(bx, by) -> (lm_sum, aux, n_correct, n_tokens)`` around a TopoGPT2.
+
+    Exists so that DistributedDataParallel can wrap *the whole loss*: the
+    tied ``lm_head`` / embedding weight is then used only inside the wrapped
+    forward, which keeps DDP's used-parameter bookkeeping exact.
+
+    ``lm_sum`` is the fp32 sum of token CE, ``aux`` the model's mean
+    auxiliary loss (spectral recon + weighted MoE balance, unchanged).
+    """
+
+    def __init__(self, model: nn.Module, ce_chunk: int):
+        super().__init__()
+        self.model = model
+        self.ce_chunk = int(ce_chunk)
+
+    def forward(self, bx: torch.Tensor, by: torch.Tensor
+                ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int]:
+        if self.ce_chunk > 0:
+            hidden, aux, _ = self.model(bx, return_hidden=True)
+            loss_sum, n_correct, n_tok = chunked_head_ce(
+                hidden, by, self.model.lm_head, chunk=self.ce_chunk)
+            return loss_sum, aux, n_correct, n_tok
+        logits, aux, _ = self.model(bx)
+        loss_sum = F.cross_entropy(logits.reshape(-1, logits.shape[-1]).float(),
+                                   by.reshape(-1), reduction="sum")
+        with torch.no_grad():
+            n_correct = (logits.argmax(dim=-1) == by).sum()
+        return loss_sum, aux, n_correct, int(by.numel())

@@ -1,0 +1,1192 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TopoGPT3 Atlas</title>
+<style>
+  :root {
+    --bg: #0a0d13;
+    --panel: #10141d;
+    --panel2: #151a25;
+    --line: #232b3a;
+    --text: #dbe4f0;
+    --dim: #7f8ba0;
+    --cyan: #4fd1c5;
+    --violet: #a78bfa;
+    --amber: #f6ad55;
+    --rose: #f472b6;
+    --green: #68d391;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", Menlo, Consolas, monospace;
+    --sans: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: radial-gradient(1200px 800px at 70% -10%, #131a28 0%, var(--bg) 55%);
+    color: var(--text); font-family: var(--sans); font-size: 13px;
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  header {
+    display: flex; align-items: center; gap: 18px;
+    padding: 10px 16px; border-bottom: 1px solid var(--line);
+    background: rgba(10,13,19,.8); backdrop-filter: blur(6px);
+  }
+  .brand { font-weight: 650; letter-spacing: .2px; white-space: nowrap; }
+  .brand span { color: var(--cyan); }
+  nav { display: flex; gap: 4px; }
+  nav button, .ghost {
+    background: transparent; color: var(--dim); border: 1px solid transparent;
+    padding: 5px 10px; border-radius: 7px; cursor: pointer; font: inherit;
+  }
+  nav button:hover, .ghost:hover { color: var(--text); background: var(--panel2); }
+  nav button.active { color: var(--text); background: var(--panel2); border-color: var(--line); }
+  .meta { color: var(--dim); font-family: var(--mono); font-size: 11px; margin-left: auto;
+          white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .meta b { color: var(--text); font-weight: 500; }
+  main { flex: 1; display: flex; min-height: 0; }
+  #stage { position: relative; flex: 1; min-width: 0; overflow: hidden; }
+  #scene, #params { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+  #params { cursor: crosshair; }
+  .hidden { display: none !important; }
+  #hint {
+    position: absolute; left: 14px; bottom: 14px; color: var(--dim);
+    font-family: var(--mono); font-size: 11px; pointer-events: none;
+    background: rgba(10,13,19,.55); padding: 4px 8px; border-radius: 6px;
+    border: 1px solid transparent; max-width: 70%;
+  }
+  #hint.on { border-color: var(--line); color: var(--text); }
+  #timeline {
+    position: absolute; left: 12px; right: 12px; bottom: 12px;
+    display: flex; align-items: center; gap: 10px;
+    background: rgba(16,20,29,.92); border: 1px solid var(--line);
+    border-radius: 10px; padding: 8px 10px; backdrop-filter: blur(6px);
+  }
+  #timeline button {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--line);
+    width: 30px; height: 30px; border-radius: 8px; cursor: pointer; font-size: 13px;
+    flex: none;
+  }
+  #timeline button:hover { border-color: var(--cyan); color: var(--cyan); }
+  #chips { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: thin; padding: 2px 0; }
+  .chip {
+    font-family: var(--mono); font-size: 11px; white-space: pre;
+    background: var(--panel2); color: var(--dim); border: 1px solid var(--line);
+    padding: 3px 7px; border-radius: 5px; cursor: pointer; flex: none;
+  }
+  .chip.prompt { color: #8aa0c0; }
+  .chip.gen { color: var(--cyan); }
+  .chip.active { border-color: var(--cyan); color: var(--text); background: #1a2630; }
+  #stepinfo { margin-left: auto; color: var(--dim); font-family: var(--mono);
+              font-size: 11px; white-space: nowrap; }
+  aside {
+    width: 400px; flex: none; border-left: 1px solid var(--line);
+    background: linear-gradient(180deg, var(--panel), #0d1119);
+    overflow-y: auto; padding: 16px 16px 40px; scrollbar-width: thin;
+  }
+  aside::-webkit-scrollbar { width: 8px; }
+  aside::-webkit-scrollbar-thumb { background: #222a38; border-radius: 4px; }
+  .panel-head { margin-bottom: 14px; }
+  .kicker {
+    color: var(--cyan); font-family: var(--mono); font-size: 10px;
+    letter-spacing: .12em; text-transform: uppercase; margin-bottom: 4px;
+  }
+  h2 { font-size: 18px; margin: 0 0 4px; font-weight: 620; letter-spacing: -.2px; }
+  h3 {
+    font-size: 11px; text-transform: uppercase; letter-spacing: .1em;
+    color: var(--dim); margin: 20px 0 8px; font-weight: 600;
+  }
+  p { line-height: 1.5; margin: 6px 0; }
+  .dim { color: var(--dim); }
+  .mono { font-family: var(--mono); }
+  .stat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+  .stat {
+    background: var(--panel2); border: 1px solid var(--line); border-radius: 8px;
+    padding: 8px 9px;
+  }
+  .stat .v { font-family: var(--mono); font-size: 14px; color: var(--text); }
+  .stat .k { color: var(--dim); font-size: 10px; text-transform: uppercase;
+             letter-spacing: .08em; margin-top: 2px; }
+  table.kv { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 11.5px; }
+  table.kv td { padding: 3px 0; border-bottom: 1px solid #1a2030; }
+  table.kv td:first-child { color: var(--dim); }
+  table.kv td:last-child { text-align: right; }
+  .bars { display: flex; flex-direction: column; gap: 4px; margin: 6px 0 2px; }
+  .bar-row { display: grid; grid-template-columns: 54px 1fr 62px; gap: 8px; align-items: center; }
+  .bar-row .lab { color: var(--dim); font-family: var(--mono); font-size: 10.5px;
+                  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .bar-row .val { font-family: var(--mono); font-size: 10.5px; color: var(--dim);
+                  text-align: right; }
+  .bar-track { height: 7px; background: #1a2130; border-radius: 4px; overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 4px; }
+  .block-list { display: flex; flex-direction: column; gap: 6px; }
+  .block-card, .tensor-card {
+    display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+    background: var(--panel2); border: 1px solid var(--line); color: var(--text);
+    border-radius: 9px; padding: 8px 10px; cursor: pointer; font: inherit;
+  }
+  .block-card:hover, .tensor-card:hover { border-color: #35405a; }
+  .block-card.sel, .tensor-card.sel { border-color: var(--cyan); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
+  .block-card .t { flex: 1; min-width: 0; }
+  .block-card .t b { display: block; font-weight: 550; font-size: 12px; }
+  .block-card .t span { color: var(--dim); font-size: 11px; }
+  .block-card .p, .tensor-card .p { font-family: var(--mono); font-size: 10.5px; color: var(--dim); }
+  .tensor-card { padding: 6px 9px; border-radius: 7px; }
+  .tensor-card .n { flex: 1; min-width: 0; font-family: var(--mono); font-size: 11px;
+                    overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tensor-card .s { font-family: var(--mono); font-size: 10px; color: var(--dim); }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  .tag {
+    font-family: var(--mono); font-size: 10px; color: var(--dim);
+    border: 1px solid var(--line); border-radius: 5px; padding: 2px 6px;
+    background: #121722;
+  }
+  .tag b { color: var(--text); font-weight: 500; }
+  canvas.heat { width: 100%; border-radius: 8px; border: 1px solid var(--line);
+                image-rendering: pixelated; display: block; }
+  .crumbs { display: flex; gap: 6px; align-items: center; color: var(--dim);
+            font-family: var(--mono); font-size: 10.5px; margin-bottom: 10px;
+            flex-wrap: wrap; }
+  .crumbs button { background: none; border: none; color: var(--cyan); cursor: pointer;
+                   font: inherit; padding: 0; }
+  .crumbs span { color: #3a4457; }
+  .math-row {
+    font-family: var(--mono); font-size: 10.5px; color: var(--dim);
+    padding: 4px 0; border-bottom: 1px solid #1a2030; display: flex; gap: 8px;
+  }
+  .math-row .idx { color: var(--violet); width: 34px; flex: none; }
+  .math-row .eq { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .math-row .res { color: var(--text); }
+  .hints { color: var(--dim); padding-left: 16px; line-height: 1.7; margin: 4px 0; }
+  .hints b { color: var(--text); font-weight: 550; }
+  .step-token {
+    font-family: var(--mono); font-size: 12px; background: #16202b;
+    border: 1px solid #26384a; color: var(--cyan); border-radius: 6px;
+    padding: 3px 8px; display: inline-block; white-space: pre;
+  }
+  .pred { display: flex; flex-direction: column; gap: 3px; margin-top: 8px; }
+  .pred-row { display: grid; grid-template-columns: 16px 1fr 90px 52px; gap: 6px;
+              align-items: center; font-family: var(--mono); font-size: 11px; }
+  .pred-row .rk { color: var(--dim); }
+  .pred-row .tk { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pred-row .pb { height: 6px; background: #1a2130; border-radius: 3px; overflow: hidden; }
+  .pred-row .pv { color: var(--dim); text-align: right; }
+  .pred-row.top .tk { color: var(--cyan); }
+  .pred-row.top .pv { color: var(--text); }
+  #guide {
+    position: fixed; inset: 0; background: rgba(5,7,11,.72); z-index: 10;
+    display: flex; align-items: center; justify-content: center; padding: 24px;
+    backdrop-filter: blur(3px);
+  }
+  #guide .sheet {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 14px;
+    max-width: 720px; width: 100%; max-height: 82vh; overflow-y: auto; padding: 22px 24px;
+    box-shadow: 0 30px 80px rgba(0,0,0,.5);
+  }
+  #guide h2 { font-size: 20px; }
+  #guide h3 { margin-top: 18px; }
+  #guide table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  #guide td { padding: 5px 6px; border-bottom: 1px solid #1a2030; vertical-align: top; }
+  #guide td:first-child { width: 150px; color: var(--text); font-family: var(--mono); font-size: 11px; }
+  #guide td:last-child { color: var(--dim); }
+  #guide .close { float: right; }
+  kbd {
+    font-family: var(--mono); font-size: 10px; background: var(--panel2);
+    border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px;
+    padding: 1px 5px; color: var(--text);
+  }
+  @media (max-width: 900px) {
+    aside { width: 320px; }
+    .meta { display: none; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">TopoGPT3 <span>Atlas</span></div>
+  <nav>
+    <button id="nav-model" class="active" data-view="model">Model</button>
+    <button id="nav-params" data-view="params">Parameters</button>
+  </nav>
+  <div class="meta" id="top-meta"></div>
+  <button class="ghost" id="btn-guide" title="Field guide (?)">? Guide</button>
+</header>
+<main>
+  <section id="stage">
+    <canvas id="scene"></canvas>
+    <canvas id="params" class="hidden"></canvas>
+    <div id="hint"></div>
+    <div id="timeline" class="hidden">
+      <button id="play" title="Play / pause (Space)">▶</button>
+      <div id="chips"></div>
+      <div id="stepinfo"></div>
+    </div>
+  </section>
+  <aside id="inspector"></aside>
+</main>
+<div id="guide" class="hidden">
+  <div class="sheet">
+    <button class="ghost close" id="guide-close">Close</button>
+    <h2>Field guide</h2>
+    <p class="dim">TopoGPT3 is a small complex-valued language model. Every decoder layer keeps a
+    spectral torus brain in the shared expert and routes each token through two of four
+    SwiGLU experts. The atlas shows the trained weights and one real greedy pass.</p>
+
+    <h3>Reading the stack</h3>
+    <p class="dim">Each sheet is one decoder layer, ordered from the input (front) to the
+    output (back). The inner grid is a stylised view of the layer's tensors. Coloured bars on the
+    right edge are the routed-expert shares for the current token.</p>
+
+    <h3>Opening a layer</h3>
+    <p class="dim">Hover a sheet and click it (or press Enter on it) to fan the layer out into its
+    blocks: pre-norm, attention, second norm, shared torus brain and routed MoE. Click a block,
+    then a tensor, to inspect its shape, statistics and a numeric sample. Click empty space or
+    press <kbd>Esc</kbd> to fold it back.</p>
+
+    <h3>Controls</h3>
+    <table>
+      <tr><td>Drag</td><td>Orbit the camera</td></tr>
+      <tr><td>Wheel</td><td>Zoom in or out</td></tr>
+      <tr><td><kbd>R</kbd></td><td>Reset camera</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Collapse layer / clear selection / close guide</td></tr>
+      <tr><td><kbd>Space</kbd></td><td>Play or pause the recorded token pass</td></tr>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Previous / next token step</td></tr>
+      <tr><td><kbd>L</kbd></td><td>Toggle labels</td></tr>
+      <tr><td><kbd>P</kbd></td><td>Model / parameters view</td></tr>
+      <tr><td><kbd>?</kbd></td><td>This guide</td></tr>
+    </table>
+
+    <h3>Glossary</h3>
+    <table>
+      <tr><td>spectral kernel</td><td>Complex-valued FFT kernels (kr + i·ki) of the torus brain.
+      Their singular values measure how much of the input subspace survives each layer.</td></tr>
+      <tr><td>delta</td><td>Distance of sampled phase overlaps to the integer lattice. A collapse
+      toward 0 signals destructive phase interference at long contexts.</td></tr>
+      <tr><td>kappa</td><td>Condition number sigma_max / sigma_min of the stacked spectral kernel.</td></tr>
+      <tr><td>expert share</td><td>Router softmax for the current token over the four SwiGLU experts.</td></tr>
+      <tr><td>aux</td><td>Auxiliary loss of the layer: spectral reconstruction plus MoE load balance.</td></tr>
+      <tr><td>YaRN</td><td>RoPE frequency scaling used to extend the context window; it never touches
+      the quaternion/spectral layers.</td></tr>
+    </table>
+    <p class="dim" style="margin-top:14px">Source: <span class="mono" id="guide-source"></span></p>
+  </div>
+</div>
+<script id="atlas-data" type="application/json">__ATLAS_DATA__</script>
+<script>
+"use strict";
+(() => {
+const DATA = JSON.parse(document.getElementById("atlas-data").textContent);
+const META = DATA.meta;
+const LAYERS = DATA.layers;
+const TRACE = DATA.trace || null;
+const CFG = META.config;
+const N = LAYERS.length;
+
+// ---------------------------------------------------------------- helpers
+const $ = (s) => document.querySelector(s);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({
+  "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+}[c]));
+const fmt = (n) => Number(n).toLocaleString("en-US");
+function fmtCompact(n) {
+  n = Number(n);
+  if (n >= 1e9) return (n / 1e9).toFixed(2) + "B";
+  if (n >= 1e6) return (n / 1e6).toFixed(2) + "M";
+  if (n >= 1e3) return (n / 1e3).toFixed(1) + "K";
+  return String(n);
+}
+const fmtP = (p) => p >= 0.1 ? (p * 100).toFixed(1) + "%" : p >= 0.001 ? (p * 100).toFixed(2) + "%" : (p * 100).toFixed(3) + "%";
+const hsl = (h, s, l, a) => `hsla(${h},${s}%,${l}%,${a})`;
+const num = (v, d = 3) => (Math.abs(v) >= 1000 ? fmt(Math.round(v)) : Number(v).toFixed(d));
+
+const SANS = getComputedStyle(document.body).getPropertyValue("--sans");
+const MONO = getComputedStyle(document.body).getPropertyValue("--mono");
+const KIND_COLOR = {
+  norm: 205, attention: 172, brain: 268, moe: 28, tensor: 210,
+};
+const layerHue = (i) => 186 + (i / Math.max(1, N - 1)) * 84; // cyan -> violet
+
+// ---------------------------------------------------------------- state
+const state = {
+  view: "model",
+  yaw: -0.52, pitch: 0.42, dist: 1180,
+  expanded: null,
+  hover: null,
+  selected: null,
+  step: 0,
+  playing: false,
+  labels: true,
+  drag: null,
+  mouse: { x: 0, y: 0 },
+  animClock: 0,
+};
+
+const curStep = () => (TRACE ? TRACE.steps[clamp(state.step, 0, TRACE.steps.length - 1)] : null);
+const selTensor = () => {
+  const s = state.selected;
+  if (!s || s.type !== "tensor") return null;
+  return LAYERS[s.li].blocks[s.bi].tensors[s.ti];
+};
+
+// ---------------------------------------------------------------- 3D scene
+const canvas = $("#scene");
+const ctx = canvas.getContext("2d");
+const paramCanvas = $("#params");
+const pctx = paramCanvas.getContext("2d");
+let CW = 0, CH = 0, DPR = 1;
+const FOCAL = 980;
+
+function resize() {
+  const r = canvas.getBoundingClientRect();
+  DPR = Math.min(2, window.devicePixelRatio || 1);
+  CW = Math.max(1, r.width); CH = Math.max(1, r.height);
+  for (const [c, g] of [[canvas, ctx], [paramCanvas, pctx]]) {
+    c.width = Math.round(CW * DPR); c.height = Math.round(CH * DPR);
+    g.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  drawParams();
+}
+window.addEventListener("resize", resize);
+
+function project(x, y, z) {
+  const cy = Math.cos(state.yaw), sy = Math.sin(state.yaw);
+  const X = x * cy - z * sy;
+  const Z = x * sy + z * cy;
+  const cp = Math.cos(state.pitch), sp = Math.sin(state.pitch);
+  const Y = y * cp - Z * sp;
+  const Z2 = y * sp + Z * cp;
+  const f = FOCAL / Math.max(120, state.dist + Z2);
+  return { x: CW / 2 + X * f, y: CH / 2 - Y * f, z: Z2, f };
+}
+
+let items = [];
+
+function layerTarget(i, opts) {
+  const z = (i - (N - 1) / 2) * 175;
+  return { id: "L" + i, type: "layer", li: i, x: 0, y: 0, z,
+           w: 520, h: 270, alpha: 1, hue: layerHue(i), thick: 26, baseW: 520, ...opts };
+}
+
+function layoutTargets() {
+  if (state.view !== "model") { items = []; return; }
+  const targets = [];
+  if (state.expanded === null) {
+    for (let i = 0; i < N; i++) targets.push(layerTarget(i, {}));
+  } else {
+    const e = state.expanded;
+    const layerZ = (e - (N - 1) / 2) * 150;
+    for (let i = 0; i < N; i++) {
+      if (i === e) {
+        targets.push(layerTarget(i, { w: 0, h: 0, alpha: 0 }));
+      } else {
+        const off = i < e ? -1 : 1;
+        targets.push(layerTarget(i, {
+          x: off * 840, z: (i - (N - 1) / 2) * 235,
+          w: 380, h: 220, alpha: 0.18,
+        }));
+      }
+    }
+    const blocks = LAYERS[e].blocks;
+    const nb = blocks.length;
+    blocks.forEach((b, bi) => {
+      targets.push({
+        id: "B" + e + "_" + b.id, type: "block", li: e, bi,
+        x: (bi - (nb - 1) / 2) * 255, y: 90, z: layerZ,
+        w: 220, h: 250, alpha: 1, hue: KIND_COLOR[b.kind] || 210,
+        thick: 18, baseW: 220, from: { x: 0, y: 0, z: layerZ },
+      });
+    });
+  }
+  syncItems(targets);
+}
+
+function syncItems(targets) {
+  const old = new Map(items.map((it) => [it.id, it]));
+  items = targets.map((t) => {
+    const prev = old.get(t.id);
+    if (prev) {
+      prev.target = t;
+      prev.from = { ...prev.cur };
+      prev.t = 0;
+      return prev;
+    }
+    const start = t.from || { x: t.x, y: t.y, z: t.z, w: 0, h: 0, alpha: 0 };
+    return {
+      ...t, target: t, t: 0,
+      cur: { ...start },
+      from: { ...start },
+    };
+  });
+}
+
+function stepItems(dt) {
+  for (const it of items) {
+    if (it.t >= 1) continue;
+    it.t = clamp(it.t + dt * 2.8, 0, 1);
+    const k = ease(it.t);
+    const T = it.target;
+    for (const p of ["x", "y", "z", "w", "h", "alpha"]) {
+      it.cur[p] = lerp(it.from[p] ?? 0, T[p] ?? 0, k);
+    }
+  }
+}
+
+function quad(it) {
+  const { x, y, z, w, h } = it.cur;
+  const hw = w / 2, hh = h / 2;
+  return [
+    [x - hw, y - hh, z], [x + hw, y - hh, z],
+    [x + hw, y + hh, z], [x - hw, y + hh, z],
+  ].map((p) => project(...p));
+}
+
+function pointInQuad(px, py, q) {
+  let inside = false;
+  for (let i = 0, j = q.length - 1; i < q.length; j = i++) {
+    const xi = q[i].x, yi = q[i].y, xj = q[j].x, yj = q[j].y;
+    if ((yi > py) !== (yj > py) && px < ((xj - xi) * (py - yi)) / (yj - yi) + xi) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+function drawSheet(it, drawOrder) {
+  const q = quad(it);
+  if (q.some((p) => !isFinite(p.x) || !isFinite(p.y))) return;
+  const a = it.cur.alpha;
+  if (a <= 0.01 || it.cur.w < 2) return;
+  const hue = it.hue;
+  const depth = q.reduce((s, p) => s + p.z, 0) / 4;
+
+  // thickness edge (top face), drawn first
+  const th = (it.thick || 20) * clamp(it.cur.w / (it.baseW || 1), 0, 1);
+  if (th > 0.5) {
+    const back = [q[0], q[1]].map((p, i) => project(
+      it.cur.x + (i ? it.cur.w / 2 : -it.cur.w / 2),
+      it.cur.y - it.cur.h / 2, it.cur.z - th));
+    ctx.beginPath();
+    ctx.moveTo(q[0].x, q[0].y); ctx.lineTo(q[1].x, q[1].y);
+    ctx.lineTo(back[1].x, back[1].y); ctx.lineTo(back[0].x, back[0].y);
+    ctx.closePath();
+    ctx.fillStyle = hsl(hue, 40, 18, a * 0.9);
+    ctx.fill();
+    ctx.strokeStyle = hsl(hue, 50, 34, a * 0.9);
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  // front face
+  const g = ctx.createLinearGradient(q[0].x, q[0].y, q[2].x, q[2].y);
+  g.addColorStop(0, hsl(hue, 62, 32, a * 0.95));
+  g.addColorStop(0.55, hsl(hue, 55, 21, a * 0.95));
+  g.addColorStop(1, hsl(hue + 18, 58, 15, a * 0.95));
+  ctx.beginPath();
+  ctx.moveTo(q[0].x, q[0].y);
+  for (let i = 1; i < 4; i++) ctx.lineTo(q[i].x, q[i].y);
+  ctx.closePath();
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.strokeStyle = hsl(hue, 75, 66, a * 0.95);
+  ctx.lineWidth = it.type === "block" ? 1.4 : 1.2;
+  ctx.stroke();
+
+  // inner matrix grid
+  const cols = it.type === "block" ? 5 : 8, rows = it.type === "block" ? 6 : 5;
+  ctx.strokeStyle = hsl(hue, 70, 70, a * 0.16);
+  ctx.lineWidth = 0.7;
+  for (let c = 1; c < cols; c++) {
+    const t = c / cols;
+    const top = { x: lerp(q[0].x, q[1].x, t), y: lerp(q[0].y, q[1].y, t) };
+    const bot = { x: lerp(q[3].x, q[2].x, t), y: lerp(q[3].y, q[2].y, t) };
+    ctx.beginPath(); ctx.moveTo(top.x, top.y); ctx.lineTo(bot.x, bot.y); ctx.stroke();
+  }
+  for (let r = 1; r < rows; r++) {
+    const t = r / rows;
+    const l = { x: lerp(q[0].x, q[3].x, t), y: lerp(q[0].y, q[3].y, t) };
+    const rr = { x: lerp(q[1].x, q[2].x, t), y: lerp(q[1].y, q[2].y, t) };
+    ctx.beginPath(); ctx.moveTo(l.x, l.y); ctx.lineTo(rr.x, rr.y); ctx.stroke();
+  }
+
+  // expert share bars on the right edge
+  const st = curStep();
+  if (st && it.type === "layer" && a > 0.4) {
+    const shares = st.layers[it.li].expert_share;
+    const colors = [172, 268, 28, 320];
+    const total = shares.reduce((s, v) => s + v, 0) || 1;
+    let acc = 0;
+    for (let e = 0; e < shares.length; e++) {
+      const t0 = acc / total, t1 = (acc + shares[e]) / total;
+      acc += shares[e];
+      const p0 = { x: lerp(q[1].x, q[2].x, t0), y: lerp(q[1].y, q[2].y, t0) };
+      const p1 = { x: lerp(q[1].x, q[2].x, t1), y: lerp(q[1].y, q[2].y, t1) };
+      ctx.beginPath();
+      ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y);
+      ctx.strokeStyle = hsl(colors[e % 4], 80, 62, 0.95);
+      ctx.lineWidth = 4;
+      ctx.stroke();
+    }
+  }
+
+  // hover ring
+  if (state.hover === it.id) {
+    ctx.beginPath();
+    ctx.moveTo(q[0].x, q[0].y);
+    for (let i = 1; i < 4; i++) ctx.lineTo(q[i].x, q[i].y);
+    ctx.closePath();
+    ctx.strokeStyle = "rgba(255,255,255,.75)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+  it._q = q;
+  it._depth = depth;
+  drawOrder.push(it);
+}
+
+function drawLabel(it) {
+  if (!state.labels) return;
+  const q = it._q;
+  if (!q || it.cur.alpha < 0.35 || it.cur.w < 40) return;
+  const cx = (q[0].x + q[1].x + q[2].x + q[3].x) / 4;
+  const cy = (q[0].y + q[1].y + q[2].y + q[3].y) / 4;
+  let text, sub = "";
+  if (it.type === "layer") {
+    text = "L" + (it.li + 1);
+    sub = fmtCompact(LAYERS[it.li].params) + " params";
+  } else {
+    const b = LAYERS[it.li].blocks[it.bi];
+    text = b.label;
+    sub = fmtCompact(b.params);
+  }
+  ctx.font = "600 12px " + SANS;
+  const tw = Math.max(ctx.measureText(text).width,
+                      ctx.measureText(sub).width);
+  const pad = 7;
+  const bw = tw + pad * 2, bh = sub ? 34 : 22;
+  const bx = cx - bw / 2, by = cy - bh / 2;
+  ctx.fillStyle = `rgba(10,13,19,${0.72 * it.cur.alpha})`;
+  roundRect(ctx, bx, by, bw, bh, 6);
+  ctx.fill();
+  ctx.strokeStyle = hsl(it.hue, 60, 55, 0.55 * it.cur.alpha);
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = `rgba(233,240,250,${it.cur.alpha})`;
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(text, cx, by + (sub ? 12 : bh / 2));
+  if (sub) {
+    ctx.font = "10px " + MONO;
+    ctx.fillStyle = hsl(it.hue, 55, 70, 0.85 * it.cur.alpha);
+    ctx.fillText(sub, cx, by + 25);
+  }
+  ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+}
+
+function roundRect(g, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  g.beginPath();
+  g.moveTo(x + r, y);
+  g.arcTo(x + w, y, x + w, y + h, r);
+  g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r);
+  g.arcTo(x, y, x + w, y, r);
+  g.closePath();
+}
+
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000);
+  last = now;
+  stepItems(dt);
+  if (state.view === "model") {
+    ctx.clearRect(0, 0, CW, CH);
+    drawBackdrop();
+    if (state.expanded !== null) drawConnectors();
+    const order = [];
+    for (const it of items) drawSheet(it, order);
+    order.sort((a, b) => b._depth - a._depth);
+    for (const it of order) drawLabel(it);
+  }
+  requestAnimationFrame(frame);
+}
+
+function drawBackdrop() {
+  const g = ctx.createRadialGradient(CW * 0.55, CH * 0.35, 40, CW * 0.55, CH * 0.35, Math.max(CW, CH) * 0.75);
+  g.addColorStop(0, "rgba(30,45,66,.30)");
+  g.addColorStop(1, "rgba(10,13,19,0)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, CW, CH);
+  // floor dots
+  ctx.fillStyle = "rgba(80,100,130,.10)";
+  for (let i = 0; i < 26; i++) {
+    for (let j = 0; j < 14; j++) {
+      const p = project((i - 13) * 90, -220, (j - 7) * 90);
+      if (p.f > 0) ctx.fillRect(p.x, p.y, 1.4, 1.4);
+    }
+  }
+}
+
+function drawConnectors() {
+  const e = state.expanded;
+  const layerZ = (e - (N - 1) / 2) * 150;
+  const origin = project(0, 0, layerZ - 120);
+  ctx.strokeStyle = "rgba(120,150,190,.14)";
+  ctx.setLineDash([3, 4]);
+  for (const it of items) {
+    if (it.type !== "block") continue;
+    const p = project(it.cur.x, it.cur.y - it.cur.h / 2, it.cur.z);
+    ctx.beginPath(); ctx.moveTo(origin.x, origin.y); ctx.lineTo(p.x, p.y); ctx.stroke();
+  }
+  ctx.setLineDash([]);
+}
+
+function hitTest(mx, my) {
+  const order = items.filter((it) => it._q).sort((a, b) => a._depth - b._depth);
+  for (const it of order) {
+    if (it.cur.alpha > 0.25 && pointInQuad(mx, my, it._q)) return it;
+  }
+  return null;
+}
+
+// ---------------------------------------------------------------- inspector
+const inspector = $("#inspector");
+
+function stat(k, v) {
+  return `<div class="stat"><div class="v">${esc(v)}</div><div class="k">${esc(k)}</div></div>`;
+}
+function barRow(label, frac, text, hue) {
+  return `<div class="bar-row"><div class="lab">${esc(label)}</div>
+    <div class="bar-track"><div class="bar-fill" style="width:${clamp(frac, 0, 1) * 100}%;background:hsl(${hue},70%,58%)"></div></div>
+    <div class="val">${esc(text)}</div></div>`;
+}
+function crumbs(parts) {
+  return `<div class="crumbs">${parts.map((p, i) =>
+    i === parts.length - 1
+      ? `<span style="color:var(--text)">${esc(p.label)}</span>`
+      : `<button data-act="${p.act}" ${p.dataset || ""}>${esc(p.label)}</button><span>/</span>`
+  ).join("")}</div>`;
+}
+function kvTable(rows) {
+  return `<table class="kv">${rows.map(([k, v]) =>
+    `<tr><td>${esc(k)}</td><td>${esc(v)}</td></tr>`).join("")}</table>`;
+}
+
+function renderDefault() {
+  const c = CFG;
+  return `
+  <div class="panel-head">
+    <div class="kicker">Model</div>
+    <h2>TopoGPT3 <span class="dim" style="font-size:13px">${esc(META.scale)}</span></h2>
+    <p class="dim">${esc(META.subtitle)}</p>
+  </div>
+  <div class="stat-grid">
+    ${stat("params", fmtCompact(META.params.total))}
+    ${stat("layers", c.n_layers)}
+    ${stat("d_model", c.d_model)}
+    ${stat("heads", c.n_heads + " / " + c.n_kv_heads + " kv")}
+    ${stat("experts", c.n_experts + " · top " + c.top_k)}
+    ${stat("window", fmt(c.attn_window))}
+  </div>
+  <h3>Configuration</h3>
+  ${kvTable([
+    ["vocab", fmt(c.vocab)],
+    ["d_head", c.d_head],
+    ["max seq len", fmt(c.max_seq_len)],
+    ["torus nodes", c.torus_nodes],
+    ["spectral layers", c.spectral_layers],
+    ["spectral latent", c.latent],
+    ["source", META.source],
+    ["generated", META.generated],
+  ])}
+  ${TRACE ? `<h3>Recorded pass</h3>
+  <p class="dim" style="font-size:12px">${TRACE.steps.length} greedy steps from
+  <span class="mono" style="color:var(--cyan)">${esc(JSON.stringify(TRACE.prompt))}</span>.
+  Use the timeline below the model or press <kbd>Space</kbd>.</p>` : ""}
+  <h3>How to read</h3>
+  <ul class="hints">
+    <li><b>Click a sheet</b> to open a decoder layer into its blocks.</li>
+    <li><b>Click a block</b>, then a tensor, for shapes and samples.</li>
+    <li><b>Drag</b> to orbit, <b>wheel</b> to zoom, <kbd>Esc</kbd> to fold back.</li>
+    <li>Coloured bars on a sheet are the <b>expert shares</b> of the current token.</li>
+  </ul>`;
+}
+
+function layerTraceRows(li) {
+  const st = curStep();
+  if (!st) return "";
+  const d = st.layers[li];
+  const heads = d.attn_entropy.map((v, i) =>
+    barRow("h" + i, v, v.toFixed(2), 172 + i * 6)).join("");
+  const total = d.expert_share.reduce((s, v) => s + v, 0) || 1;
+  const experts = d.expert_share.map((v, i) =>
+    barRow("e" + i, v / total, fmtP(v / total), [172, 268, 28, 320][i % 4])).join("");
+  return `<h3>This token at layer ${li + 1}</h3>
+    <div class="chips">
+      <span class="tag">residual <b>${d.out_norm.toFixed(2)}</b></span>
+      <span class="tag">shared out <b>${d.shared_norm.toFixed(2)}</b></span>
+      <span class="tag">aux <b>${d.aux.toFixed(4)}</b></span>
+    </div>
+    <h3>Attention entropy (normalised)</h3>
+    <div class="bars">${heads}</div>
+    <h3>Expert share</h3>
+    <div class="bars">${experts}</div>`;
+}
+
+function renderLayer(li) {
+  const L = LAYERS[li];
+  const sp = L.spectral;
+  const smax = Math.max(...sp.singulars, 1e-9);
+  const sing = sp.singulars.map((v, i) =>
+    barRow("σ" + (i + 1), v / smax, v.toFixed(3), 186 + i * 8)).join("");
+  const qn = ["w", "x", "y", "z"].map((c, i) =>
+    barRow(c, sp.quat_norms[c] / Math.max(...Object.values(sp.quat_norms), 1e-9),
+      sp.quat_norms[c].toFixed(4), [172, 268, 28, 320][i])).join("");
+  const blocks = L.blocks.map((b, bi) => `
+    <button class="block-card" data-act="block" data-li="${li}" data-bi="${bi}">
+      <span class="dot" style="background:hsl(${KIND_COLOR[b.kind] || 210},70%,58%)"></span>
+      <span class="t"><b>${esc(b.label)}</b><span>${b.tensors.length} tensors</span></span>
+      <span class="p">${fmtCompact(b.params)}</span>
+    </button>`).join("");
+  return `${crumbs([{ label: "Model", act: "home" }, { label: "Layer " + (li + 1) }])}
+  <div class="panel-head">
+    <div class="kicker">Decoder layer ${li + 1} / ${N}</div>
+    <h2>Layer ${li + 1}</h2>
+    <p class="dim">${fmt(L.params)} parameters · ${L.blocks.length} blocks</p>
+  </div>
+  <h3>Spectral kernel</h3>
+  <div class="bars">${sing}</div>
+  <div class="chips">
+    <span class="tag">kappa <b>${num(sp.kappa)}</b></span>
+    <span class="tag">delta <b>${sp.delta.toFixed(4)}</b></span>
+  </div>
+  <h3>Quaternion component magnitude</h3>
+  <div class="bars">${qn}</div>
+  ${layerTraceRows(li)}
+  <h3>Blocks</h3>
+  <div class="block-list">${blocks}</div>`;
+}
+
+function renderBlock(li, bi) {
+  const b = LAYERS[li].blocks[bi];
+  const cards = b.tensors.map((t, ti) => `
+    <button class="tensor-card" data-act="tensor" data-li="${li}" data-bi="${bi}" data-ti="${ti}">
+      <span class="dot" style="background:hsl(${KIND_COLOR[b.kind] || 210},65%,55%)"></span>
+      <span class="n">${esc(t.short)}</span>
+      <span class="s">[${t.shape.join("×")}]</span>
+      <span class="p">${fmtCompact(t.params)}</span>
+    </button>`).join("");
+  const meta = b.meta ? `<div class="chips">${Object.entries(b.meta).map(([k, v]) =>
+    `<span class="tag">${esc(k)} <b>${esc(v)}</b></span>`).join("")}</div>` : "";
+  const experts = b.experts ? `<h3>Experts</h3>` + b.experts.map((e) => `
+    <div class="tensor-card" style="cursor:default">
+      <span class="dot" style="background:hsl(${[172, 268, 28, 320][e.index % 4]},70%,58%)"></span>
+      <span class="n">expert ${e.index}</span>
+      <span class="s">${e.tensors.length} tensors</span>
+      <span class="p">${fmtCompact(e.params)}</span>
+    </div>`).join("") : "";
+  return `${crumbs([{ label: "Model", act: "home" },
+    { label: "Layer " + (li + 1), act: "layer", dataset: `data-li="${li}"` },
+    { label: b.label }])}
+  <div class="panel-head">
+    <div class="kicker">${esc(b.kind)}</div>
+    <h2>${esc(b.label)}</h2>
+    <p class="dim">${esc(b.desc)}</p>
+  </div>
+  ${meta}
+  <div class="chips"><span class="tag">params <b>${fmt(b.params)}</b></span></div>
+  <h3>Tensors</h3>
+  <div class="block-list">${cards}</div>
+  ${experts}`;
+}
+
+function heatColor(v, vmax) {
+  const t = clamp(v / (vmax || 1), -1, 1);
+  if (t >= 0) return `rgba(${Math.round(lerp(40, 246, t))},${Math.round(lerp(60, 140, t))},${Math.round(lerp(80, 90, t))},1)`;
+  const u = -t;
+  return `rgba(${Math.round(lerp(40, 90, u))},${Math.round(lerp(60, 200, u))},${Math.round(lerp(80, 230, u))},1)`;
+}
+
+function drawHeatmap(cv, sample) {
+  const rows = sample.rows, cols = sample.cols;
+  const cell = Math.max(6, Math.floor(320 / cols));
+  cv.width = cols * cell; cv.height = rows * cell;
+  const g = cv.getContext("2d");
+  const vals = sample.values;
+  const vmax = Math.max(...vals.map(Math.abs), 1e-9);
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const v = vals[r * cols + c];
+      if (v === undefined) continue;
+      g.fillStyle = heatColor(v, vmax);
+      g.fillRect(c * cell, r * cell, cell - 1, cell - 1);
+    }
+  }
+}
+
+function renderTensor(li, bi, ti) {
+  const b = LAYERS[li].blocks[bi];
+  const t = b.tensors[ti];
+  if (!t) return renderBlock(li, bi);
+  const s = t.stats;
+  const st = curStep();
+  const hidden = st ? st.layers[li].hidden : null;
+  let mathHtml = "";
+  const smp = t.sample;
+  if (hidden && smp) {
+    const exact = smp.full && smp.full_shape && smp.full_shape.length === 2
+      && smp.full_shape[1] === hidden.length;
+    const cols = exact ? hidden.length : Math.min(smp.cols, hidden.length);
+    const rows = Math.min(exact ? smp.full_shape[0] : smp.rows, 4);
+    const rowsHtml = [];
+    for (let r = 0; r < rows; r++) {
+      let acc = 0;
+      const terms = [];
+      for (let c = 0; c < Math.min(cols, 6); c++) {
+        const w = exact ? smp.full[r * smp.full_shape[1] + c] : smp.values[r * smp.cols + c];
+        const term = (w || 0) * hidden[c];
+        acc += term;
+        terms.push(term.toFixed(3));
+      }
+      if (!exact) {
+        for (let c = 6; c < cols; c++) {
+          const w = smp.values[r * smp.cols + c];
+          acc += (w || 0) * hidden[c];
+        }
+      }
+      rowsHtml.push(`<div class="math-row"><span class="idx">r${r}</span>
+        <span class="eq">${terms.join(" + ")}${exact ? "" : " + …"} </span>
+        <span class="res">= ${acc.toFixed(4)}</span></div>`);
+    }
+    mathHtml = `<h3>Row · hidden ${exact ? "(exact)" : "(first " + cols + " dims)"}</h3>
+      ${rowsHtml.join("")}
+      ${exact ? `<p class="dim" style="font-size:11px">Compare with the router logits
+        recorded for this token: <span class="mono">[${st.layers[li].router_logits.map((v) => v.toFixed(3)).join(", ")}]</span></p>` : ""}`;
+  }
+  return `${crumbs([{ label: "Model", act: "home" },
+    { label: "Layer " + (li + 1), act: "layer", dataset: `data-li="${li}"` },
+    { label: b.label, act: "block", dataset: `data-li="${li}" data-bi="${bi}"` },
+    { label: t.short }])}
+  <div class="panel-head">
+    <div class="kicker">Tensor</div>
+    <h2 style="font-size:15px">${esc(t.name)}</h2>
+    <p class="dim mono">shape [${t.shape.join(", ")}] · ${fmt(t.params)} params</p>
+  </div>
+  <h3>Sample (${smp.rows}×${smp.cols})</h3>
+  <canvas class="heat" id="heat"></canvas>
+  <h3>Statistics</h3>
+  ${kvTable([
+    ["min", num(s.min)], ["max", num(s.max)], ["mean", num(s.mean)],
+    ["std", num(s.std)], ["|x| mean", num(s.abs_mean)],
+  ])}
+  ${mathHtml}`;
+}
+
+function renderStep() {
+  const st = curStep();
+  if (!st) return renderDefault();
+  const preds = st.top.map((p, i) => `
+    <div class="pred-row ${i === 0 ? "top" : ""}">
+      <span class="rk">${i + 1}</span>
+      <span class="tk">${esc(JSON.stringify(p.text))}</span>
+      <span class="pb"><span class="bar-fill" style="display:block;width:${Math.max(2, p.p * 100)}%;background:hsl(${172 + i * 14},70%,58%)"></span></span>
+      <span class="pv">${fmtP(p.p)}</span>
+    </div>`).join("");
+  const rows = st.layers.map((d, li) => {
+    const tot = d.expert_share.reduce((s, v) => s + v, 0) || 1;
+    const segs = d.expert_share.map((v, e) =>
+      `<span style="display:inline-block;height:7px;width:${(v / tot) * 60}px;background:hsl(${[172, 268, 28, 320][e]},70%,58%);border-radius:2px;margin-right:1px"></span>`).join("");
+    const ent = (d.attn_entropy.reduce((s, v) => s + v, 0) / d.attn_entropy.length);
+    return `<div class="math-row" style="cursor:pointer" data-act="layer" data-li="${li}">
+      <span class="idx">L${li + 1}</span>
+      <span class="eq">${segs}</span>
+      <span class="res" style="color:var(--dim)">H ${ent.toFixed(2)} · aux ${d.aux.toFixed(3)}</span></div>`;
+  }).join("");
+  return `${crumbs([{ label: "Pass" }, { label: "step " + (state.step + 1) }])}
+  <div class="panel-head">
+    <div class="kicker">Greedy step ${state.step + 1} / ${TRACE.steps.length}</div>
+    <h2>Next-token distribution</h2>
+    <p class="dim">Input token</p>
+    <span class="step-token">${esc(JSON.stringify(st.in_token.text))}</span>
+  </div>
+  <div class="pred">${preds}</div>
+  <h3>Layers on this token</h3>
+  ${rows}`;
+}
+
+function renderInspector() {
+  const s = state.selected;
+  if (!s) inspector.innerHTML = renderDefault();
+  else if (s.type === "layer") inspector.innerHTML = renderLayer(s.li);
+  else if (s.type === "block") inspector.innerHTML = renderBlock(s.li, s.bi);
+  else if (s.type === "tensor") inspector.innerHTML = renderTensor(s.li, s.bi, s.ti);
+  else if (s.type === "step") inspector.innerHTML = renderStep();
+  const heat = $("#heat");
+  if (heat) drawHeatmap(heat, selTensor().sample);
+}
+
+function select(sel) {
+  state.selected = sel;
+  if (sel && sel.type === "layer") {
+    if (state.expanded !== sel.li) { state.expanded = sel.li; layoutTargets(); }
+  }
+  renderInspector();
+}
+
+function collapse() {
+  if (state.expanded !== null) {
+    state.expanded = null;
+    layoutTargets();
+  }
+  state.selected = null;
+  renderInspector();
+}
+
+// ---------------------------------------------------------------- timeline
+const timeline = $("#timeline");
+const chipsEl = $("#chips");
+const stepinfo = $("#stepinfo");
+
+function buildTimeline() {
+  if (!TRACE) return;
+  timeline.classList.remove("hidden");
+  const parts = TRACE.prompt_tokens.map((t) =>
+    `<span class="chip prompt" title="prompt">${esc(t.text)}</span>`);
+  TRACE.steps.forEach((s, i) => {
+    const best = s.top[0];
+    parts.push(`<span class="chip gen ${i === state.step ? "active" : ""}" data-step="${i}"
+      title="${esc(best.text)} ${fmtP(best.p)}">${esc(best.text)}</span>`);
+  });
+  chipsEl.innerHTML = parts.join("");
+  stepinfo.textContent = `step ${state.step + 1}/${TRACE.steps.length}`;
+}
+
+chipsEl.addEventListener("click", (e) => {
+  const c = e.target.closest("[data-step]");
+  if (!c) return;
+  state.step = +c.dataset.step;
+  state.playing = false;
+  $("#play").textContent = "▶";
+  buildTimeline();
+  if (state.selected && state.selected.type !== "step") renderInspector();
+  else select({ type: "step" });
+});
+
+$("#play").addEventListener("click", () => {
+  state.playing = !state.playing;
+  $("#play").textContent = state.playing ? "❚❚" : "▶";
+  if (state.playing) playLoop();
+});
+
+let playTimer = null;
+function playLoop() {
+  clearTimeout(playTimer);
+  if (!state.playing) return;
+  playTimer = setTimeout(() => {
+    if (!TRACE) return;
+    state.step = (state.step + 1) % TRACE.steps.length;
+    buildTimeline();
+    if (state.selected && state.selected.type === "step") renderInspector();
+    playLoop();
+  }, 1100);
+}
+
+function stepBy(d) {
+  if (!TRACE) return;
+  state.playing = false;
+  $("#play").textContent = "▶";
+  state.step = clamp(state.step + d, 0, TRACE.steps.length - 1);
+  buildTimeline();
+  if (state.selected && state.selected.type === "step") renderInspector();
+}
+
+// ---------------------------------------------------------------- params view
+let paramCells = [];
+
+function drawParams() {
+  if (state.view !== "params") return;
+  pctx.clearRect(0, 0, CW, CH);
+  const pad = 28;
+  const items = DATA.param_map.map((e, i) => ({ ...e, i }));
+  const total = items.reduce((s, e) => s + e.params, 0);
+  const cells = treemap(items, pad, pad, CW - pad * 2, CH - pad * 2, total);
+  paramCells = cells;
+  const maxP = Math.max(...items.map((e) => e.params));
+  for (const c of cells) {
+    const hue = 186 + (Math.log10(Math.max(c.params, 1)) / Math.log10(maxP)) * 84;
+    pctx.fillStyle = hsl(hue, 45, 16 + (c.params / maxP) * 18, 0.95);
+    pctx.fillRect(c.x + 1, c.y + 1, c.w - 2, c.h - 2);
+    pctx.strokeStyle = hsl(hue, 65, 55, 0.55);
+    pctx.lineWidth = 1;
+    pctx.strokeRect(c.x + 1.5, c.y + 1.5, c.w - 3, c.h - 3);
+    if (c.w > 74 && c.h > 26) {
+      pctx.fillStyle = "rgba(230,238,248,.92)";
+      pctx.font = "600 11px " + SANS;
+      const label = c.name.length > Math.floor(c.w / 6.2) ? c.name.slice(0, Math.floor(c.w / 6.2) - 1) + "…" : c.name;
+      pctx.fillText(label, c.x + 7, c.y + 16);
+      pctx.fillStyle = hsl(hue, 60, 70, 0.9);
+      pctx.font = "10px " + MONO;
+      pctx.fillText(fmtCompact(c.params), c.x + 7, c.y + 29);
+    }
+  }
+  pctx.fillStyle = "rgba(127,139,160,.9)";
+  pctx.font = "11px " + MONO;
+  pctx.fillText(`parameter map · ${fmt(total)} params · area ∝ count`, pad, CH - 10);
+}
+
+function treemap(items, x, y, w, h, total) {
+  if (!items.length || w < 1 || h < 1) return [];
+  if (items.length === 1) return [{ ...items[0], x, y, w, h }];
+  const sum = items.reduce((s, e) => s + e.params, 0);
+  let acc = 0, split = 0;
+  for (; split < items.length; split++) {
+    acc += items[split].params;
+    if (acc >= sum / 2) break;
+  }
+  split = Math.min(split + 1, items.length - 1);
+  const a = items.slice(0, split), b = items.slice(split);
+  const asum = a.reduce((s, e) => s + e.params, 0);
+  const frac = asum / (sum || 1);
+  if (w >= h) {
+    const aw = w * frac;
+    return [...treemap(a, x, y, aw, h, total), ...treemap(b, x + aw, y, w - aw, h, total)];
+  }
+  const ah = h * frac;
+  return [...treemap(a, x, y, w, ah, total), ...treemap(b, x, y + ah, w, h - ah, total)];
+}
+
+paramCanvas.addEventListener("mousemove", (e) => {
+  const r = paramCanvas.getBoundingClientRect();
+  const mx = e.clientX - r.left, my = e.clientY - r.top;
+  const c = paramCells.find((c) => mx >= c.x && mx <= c.x + c.w && my >= c.y && my <= c.y + c.h);
+  const hint = $("#hint");
+  if (c) {
+    hint.textContent = `${c.name} · ${fmt(c.params)} params`;
+    hint.classList.add("on");
+  } else {
+    hint.textContent = "parameter map · area ∝ number of learned values";
+    hint.classList.remove("on");
+  }
+});
+
+// ---------------------------------------------------------------- events
+function setView(v) {
+  state.view = v;
+  document.querySelectorAll("nav button").forEach((b) =>
+    b.classList.toggle("active", b.dataset.view === v));
+  canvas.classList.toggle("hidden", v !== "model");
+  paramCanvas.classList.toggle("hidden", v !== "params");
+  timeline.classList.toggle("hidden", v !== "model" || !TRACE);
+  if (v === "params") drawParams();
+  else layoutTargets();
+}
+
+document.querySelectorAll("nav button").forEach((b) =>
+  b.addEventListener("click", () => setView(b.dataset.view)));
+
+let dragStart = null;
+canvas.addEventListener("pointerdown", (e) => {
+  canvas.setPointerCapture(e.pointerId);
+  dragStart = { x: e.clientX, y: e.clientY, yaw: state.yaw, pitch: state.pitch, moved: 0 };
+});
+canvas.addEventListener("pointermove", (e) => {
+  const r = canvas.getBoundingClientRect();
+  const mx = e.clientX - r.left, my = e.clientY - r.top;
+  state.mouse = { x: mx, y: my };
+  if (dragStart) {
+    const dx = e.clientX - dragStart.x, dy = e.clientY - dragStart.y;
+    dragStart.moved = Math.max(dragStart.moved, Math.abs(dx) + Math.abs(dy));
+    state.yaw = dragStart.yaw + dx * 0.006;
+    state.pitch = clamp(dragStart.pitch + dy * 0.006, -1.15, 1.15);
+    return;
+  }
+  const hit = hitTest(mx, my);
+  state.hover = hit ? hit.id : null;
+  const hint = $("#hint");
+  if (hit) {
+    hint.textContent = hit.type === "layer"
+      ? `Layer ${hit.li + 1} · ${fmt(LAYERS[hit.li].params)} params`
+      : LAYERS[hit.li].blocks[hit.bi].label + " · click to inspect";
+    hint.classList.add("on");
+    canvas.style.cursor = "pointer";
+  } else {
+    hint.textContent = state.expanded !== null
+      ? "Esc folds the layer back"
+      : "drag to orbit · wheel to zoom · click a layer to open it";
+    hint.classList.remove("on");
+    canvas.style.cursor = dragStart ? "grabbing" : "grab";
+  }
+});
+canvas.addEventListener("pointerup", (e) => {
+  const wasClick = dragStart && dragStart.moved < 5;
+  dragStart = null;
+  if (!wasClick) return;
+  const r = canvas.getBoundingClientRect();
+  const hit = hitTest(e.clientX - r.left, e.clientY - r.top);
+  if (!hit) { if (state.expanded !== null) collapse(); return; }
+  if (hit.type === "layer") select({ type: "layer", li: hit.li });
+  else select({ type: "block", li: hit.li, bi: hit.bi });
+});
+canvas.addEventListener("pointerleave", () => { dragStart = null; state.hover = null; });
+canvas.addEventListener("wheel", (e) => {
+  e.preventDefault();
+  state.dist = clamp(state.dist * Math.exp(e.deltaY * 0.0012), 420, 2600);
+}, { passive: false });
+canvas.addEventListener("dblclick", () => resetCamera());
+
+function resetCamera() {
+  state.yaw = -0.52; state.pitch = 0.42; state.dist = 1180;
+}
+
+inspector.addEventListener("click", (e) => {
+  const el = e.target.closest("[data-act]");
+  if (!el) return;
+  const act = el.dataset.act;
+  if (act === "home") { state.selected = null; renderInspector(); }
+  else if (act === "layer") select({ type: "layer", li: +el.dataset.li });
+  else if (act === "block") select({ type: "block", li: +el.dataset.li, bi: +el.dataset.bi });
+  else if (act === "tensor") select({ type: "tensor", li: +el.dataset.li, bi: +el.dataset.bi, ti: +el.dataset.ti });
+});
+
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (!$("#guide").classList.contains("hidden")) toggleGuide(false);
+    else if (state.expanded !== null || state.selected) collapse();
+  } else if (e.key === " ") {
+    e.preventDefault();
+    if (TRACE) $("#play").click();
+  } else if (e.key === "ArrowRight") { e.preventDefault(); stepBy(1); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); stepBy(-1); }
+  else if (e.key === "r" || e.key === "R") resetCamera();
+  else if (e.key === "l" || e.key === "L") state.labels = !state.labels;
+  else if (e.key === "p" || e.key === "P") setView(state.view === "model" ? "params" : "model");
+  else if (e.key === "?") toggleGuide();
+});
+
+function toggleGuide(force) {
+  const g = $("#guide");
+  const show = force === undefined ? g.classList.contains("hidden") : force;
+  g.classList.toggle("hidden", !show);
+}
+$("#btn-guide").addEventListener("click", () => toggleGuide());
+$("#guide-close").addEventListener("click", () => toggleGuide(false));
+$("#guide").addEventListener("click", (e) => { if (e.target.id === "guide") toggleGuide(false); });
+
+// ---------------------------------------------------------------- init
+$("#hint").textContent = "drag to orbit · wheel to zoom · click a layer to open it";
+$("#top-meta").innerHTML =
+  `<b>${fmtCompact(META.params.total)}</b> params · ${CFG.n_layers} layers · ` +
+  `d${CFG.d_model} · ${CFG.n_heads} heads · ${CFG.n_experts} experts · ` +
+  `window ${fmt(CFG.attn_window)}`;
+$("#guide-source").textContent = META.source;
+resize();
+layoutTargets();
+buildTimeline();
+renderInspector();
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

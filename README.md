@@ -82,6 +82,26 @@ python eval/diag_static.py --context-diagnostic
 
 Output is a JSON record at `eval/runs/diag_static_<timestamp>.jsonl` containing Fisher gap, kappa, delta (phase discretization), and leading singular values for each tested context length. A `phase_collapse_at_ctx` field signals whether delta drops below 0.01 at any context length, indicating that phase wrapping or destructive interference may be impeding long-range dependencies.
 
+### Long-context training and asymmetric DDP
+
+Long-context support is built from four independent levers, all optional:
+
+- **Chunked head + CE** (`--ce-chunk N`): the vocabulary projection and cross-entropy run over sequence slices, so `[B, L, V]` logits are never materialized (`topogpt3/losses.py`).
+- **Sliding-window attention** with `O(L * W)` memory (`topogpt3/attention.py`, backends `block`, `flex`, `dense`).
+- **Long-context phases** (`--long-ctx`): after the curriculum, the trainer scales `MAX_SEQ_LEN`, `ATTN_WINDOW` and `MEMORY_SEGMENT_LEN` per phase, applies YaRN to RoPE only (idempotent, never touches spectral/quaternion kernels) and records Fisher gap + phase delta in `plans/longctx_report.md`. A phase with `delta_max < 0.01` stops the run (phase-collapse gate).
+- **Asymmetric DDP** (`--ddp --seq-lens L_BIG,L_SMALL`): each rank consumes a disjoint contiguous shard of every super-block, the loss is token-sum weighted so the averaged gradient equals the global token mean, and only rank 0 writes checkpoints or runs eval/diagnostics. Mid-tier resume skips consumed batches.
+
+```
+make probe-ctx        # memory/context probe, one GPU
+make probe-ctx-search # binary-search the max trainable context
+make train-long       # curriculum + long-context phases
+make train-ddp        # torchrun 2 GPUs (L_BIG=32768 L_SMALL=16384 by default)
+make diag-ctx         # context-length diagnostic of the last checkpoint
+make test-longctx     # chunked CE, window attention, shards, YaRN, loss module
+```
+
+Environment for mixed Turing/Ampere cards lives in `scripts/env.sh` (`CUDA_DEVICE_ORDER=PCI_BUS_ID`, `NCCL_P2P_DISABLE=1`). Device indices are never hardcoded: `topogpt3/devices.py` maps ranks to GPUs by VRAM. The plan with per-task acceptance criteria is `plans/longctx_ddp.md`.
+
 ## Topo J-Lens
 
 The Jacobian lens transports intermediate residual-stream activations into
