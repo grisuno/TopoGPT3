@@ -13,8 +13,10 @@ The work is documented in detail in `topogpt3.md`.
 - [Essential Concepts](essentials.md) — Core ideas behind complex-valued spectral operators, Grassmannian diagnostics, and HRM.
 - [Command Cheatsheet](cheatsheet.md) — Quick reference for CLI commands and Python API.
 - [Comparison](comparison.md) — How TopoGPT3 relates to similar small-scale and code-focused models.
+- [TopoGPT3 Atlas](atlas/index.html) — Offline 3D explorer of the architecture and real inference traces.
 - [Claude Integration Guide](claude.md) — Using TopoGPT3 with Anthropic models and hybrid pipelines.
 - [Technical Paper](topogpt3.md) — Full experimental write-up and results.
+- [Technical Paper v2](new_topogpt3.md) — V2 write-up and results.
 
 ## Motivation
 
