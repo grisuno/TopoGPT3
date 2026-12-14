@@ -151,6 +151,15 @@
   .crumbs button { background: none; border: none; color: var(--cyan); cursor: pointer;
                    font: inherit; padding: 0; }
   .crumbs span { color: #3a4457; }
+  .flow { display: flex; flex-direction: column; gap: 2px; margin: 4px 0 2px; }
+  .flow-row {
+    display: grid; grid-template-columns: 18px 1fr auto; gap: 8px;
+    align-items: center; font-family: var(--mono); font-size: 10.5px;
+    padding: 3px 0; border-bottom: 1px solid #1a2030;
+  }
+  .flow-row .idx { color: var(--dim); }
+  .flow-row .op { color: var(--text); }
+  .flow-row .shape { color: var(--cyan); text-align: right; }
   .math-row {
     font-family: var(--mono); font-size: 10.5px; color: var(--dim);
     padding: 4px 0; border-bottom: 1px solid #1a2030; display: flex; gap: 8px;
@@ -371,6 +380,40 @@ function layerTarget(i, opts) {
            w: 520, h: 270, alpha: 1, hue: layerHue(i), thick: 26, baseW: 520, ...opts };
 }
 
+const EXPERT_HUES = [172, 268, 28, 320];
+
+function flowSpec(e) {
+  const nodes = [
+    { id: "in", kind: "io", label: "in", x: -770, y: 0, w: 84, h: 54, hue: 210, li: e },
+    { id: "n1", kind: "norm", label: "RMSNorm", x: -630, y: 0, w: 128, h: 92, hue: 205, li: e, bi: 0 },
+    { id: "att", kind: "attention", label: "Attention", x: -440, y: 0, w: 250, h: 176, hue: 172, li: e, bi: 1 },
+    { id: "a1", kind: "add", label: "+", x: -256, y: 0, w: 48, h: 48, hue: 50, li: e },
+    { id: "n2", kind: "norm", label: "RMSNorm", x: -136, y: 0, w: 128, h: 92, hue: 205, li: e, bi: 2 },
+    { id: "sh", kind: "brain", label: "Quaternion Torus", x: 116, y: 0, w: 286, h: 176, hue: 268, li: e, bi: 3 },
+    { id: "rt", kind: "router", label: "Router", x: 116, y: -178, w: 136, h: 58, hue: 200, li: e, bi: 4, ti: 0 },
+    { id: "a2", kind: "add", label: "+", x: 340, y: 0, w: 48, h: 48, hue: 50, li: e },
+    { id: "out", kind: "io", label: "out", x: 476, y: 0, w: 84, h: 54, hue: 210, li: e },
+  ];
+  for (let k = 0; k < 4; k++) {
+    nodes.push({
+      id: "e" + k, kind: "expert", label: "E" + (k + 1),
+      x: -72 + k * 120, y: -292, w: 104, h: 92,
+      hue: EXPERT_HUES[k], li: e, bi: 4, expert: k,
+    });
+  }
+  return {
+    nodes,
+    edges: [
+      ["in", "n1", "main"], ["n1", "att", "main"], ["att", "a1", "main"],
+      ["a1", "n2", "main"], ["n2", "sh", "main"], ["sh", "a2", "main"], ["a2", "out", "main"],
+      ["in", "a1", "res"], ["a1", "a2", "res"],
+      ["a1", "rt", "moe"],
+      ["rt", "e0", "moe"], ["rt", "e1", "moe"], ["rt", "e2", "moe"], ["rt", "e3", "moe"],
+      ["e0", "a2", "moe"], ["e1", "a2", "moe"], ["e2", "a2", "moe"], ["e3", "a2", "moe"],
+    ],
+  };
+}
+
 function layoutTargets() {
   if (state.view !== "model") { items = []; return; }
   const targets = [];
@@ -378,28 +421,24 @@ function layoutTargets() {
     for (let i = 0; i < N; i++) targets.push(layerTarget(i, {}));
   } else {
     const e = state.expanded;
-    const layerZ = (e - (N - 1) / 2) * 150;
+    const z = (e - (N - 1) / 2) * 175;
     for (let i = 0; i < N; i++) {
       if (i === e) {
         targets.push(layerTarget(i, { w: 0, h: 0, alpha: 0 }));
       } else {
         const off = i < e ? -1 : 1;
         targets.push(layerTarget(i, {
-          x: off * 840, z: (i - (N - 1) / 2) * 235,
-          w: 380, h: 220, alpha: 0.18,
+          x: off * 1080, z: (i - (N - 1) / 2) * 245,
+          w: 340, h: 200, alpha: 0.14,
         }));
       }
     }
-    const blocks = LAYERS[e].blocks;
-    const nb = blocks.length;
-    blocks.forEach((b, bi) => {
+    for (const nd of flowSpec(e).nodes) {
       targets.push({
-        id: "B" + e + "_" + b.id, type: "block", li: e, bi,
-        x: (bi - (nb - 1) / 2) * 255, y: 90, z: layerZ,
-        w: 220, h: 250, alpha: 1, hue: KIND_COLOR[b.kind] || 210,
-        thick: 18, baseW: 220, from: { x: 0, y: 0, z: layerZ },
+        ...nd, type: "node", z, alpha: 1, thick: 10, baseW: nd.w,
+        from: { x: 0, y: 0, z, w: 0, h: 0, alpha: 0 },
       });
-    });
+    }
   }
   syncItems(targets);
 }
@@ -455,6 +494,253 @@ function pointInQuad(px, py, q) {
   return inside;
 }
 
+function bq(q, u, v) {
+  const top = { x: lerp(q[0].x, q[1].x, u), y: lerp(q[0].y, q[1].y, u) };
+  const bot = { x: lerp(q[3].x, q[2].x, u), y: lerp(q[3].y, q[2].y, u) };
+  return { x: lerp(top.x, bot.x, v), y: lerp(top.y, bot.y, v) };
+}
+
+function quadPath(q, u0, v0, u1, v1) {
+  const p = [bq(q, u0, v0), bq(q, u1, v0), bq(q, u1, v1), bq(q, u0, v1)];
+  ctx.beginPath();
+  ctx.moveTo(p[0].x, p[0].y);
+  for (let i = 1; i < 4; i++) ctx.lineTo(p[i].x, p[i].y);
+  ctx.closePath();
+  return p;
+}
+
+function quadFill(q, u0, v0, u1, v1, style) {
+  quadPath(q, u0, v0, u1, v1);
+  ctx.fillStyle = style;
+  ctx.fill();
+}
+
+const rnd = (n) => {
+  const x = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+  return x - Math.floor(x);
+};
+
+function drawLayerDetail(it, q, a) {
+  const st = curStep();
+  const bands = [
+    { v0: 0.06, v1: 0.30, hue: 172, label: "ATTENTION" },
+    { v0: 0.36, v1: 0.62, hue: 268, label: "QUATERNION TORUS" },
+    { v0: 0.68, v1: 0.94, hue: 28, label: "MoE" },
+  ];
+  for (const b of bands) {
+    quadFill(q, 0.05, b.v0, 0.95, b.v1, hsl(b.hue, 65, 45, a * 0.08));
+    const cols = 12, rows = 2;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const v = rnd(c * 13 + r * 7 + b.hue);
+        if (v < 0.25) continue;
+        const u0 = 0.07 + (0.86 * c) / cols;
+        const v0 = b.v0 + ((b.v1 - b.v0) * r) / rows;
+        quadFill(q, u0, v0, u0 + (0.86 / cols) * 0.72,
+                 v0 + ((b.v1 - b.v0) / rows) * 0.62,
+                 hsl(b.hue, 70, 60, a * (0.07 + v * 0.16)));
+      }
+    }
+    if (it.cur.w > 300) {
+      const p = bq(q, 0.045, b.v0 + 0.02);
+      ctx.font = `600 ${Math.max(7, it.cur.w * 0.017)}px ${MONO}`;
+      ctx.fillStyle = hsl(b.hue, 70, 78, a * 0.8);
+      ctx.textAlign = "left"; ctx.textBaseline = "bottom";
+      ctx.fillText(b.label, p.x, p.y);
+      ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+    }
+  }
+  // torus glyph in the middle band
+  const c = bq(q, 0.5, 0.49);
+  const S = Math.hypot(q[1].x - q[0].x, q[1].y - q[0].y);
+  const rx = Math.max(4, S * 0.075), ry = rx * 0.48;
+  ctx.lineWidth = 1.6;
+  ctx.strokeStyle = hsl(268, 80, 70, a * 0.9);
+  ctx.beginPath(); ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(c.x, c.y, rx * 0.45, ry * 0.45, 0, 0, Math.PI * 2); ctx.stroke();
+  for (let k = 0; k < 8; k++) {
+    const th = (k / 8) * Math.PI * 2;
+    ctx.beginPath();
+    ctx.arc(c.x + Math.cos(th) * rx, c.y + Math.sin(th) * ry, Math.max(1.4, rx * 0.11), 0, Math.PI * 2);
+    ctx.fillStyle = hsl(268, 75, 70, a * 0.9);
+    ctx.fill();
+  }
+  if (!st) return;
+  const d = st.layers[it.li];
+  const nH = d.attn_entropy.length;
+  for (let h = 0; h < nH; h++) {
+    const ent = d.attn_entropy[h];
+    const p = bq(q, 0.1 + (0.8 * h) / Math.max(1, nH - 1), 0.18);
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, Math.max(1.5, S * 0.007), 0, Math.PI * 2);
+    ctx.fillStyle = hsl(172 + 70 * ent, 75, 45 + 40 * (1 - ent), a * 0.95);
+    ctx.fill();
+  }
+  const shares = d.expert_share;
+  const total = shares.reduce((s, v) => s + v, 0) || 1;
+  let acc = 0;
+  for (let k = 0; k < shares.length; k++) {
+    const u0 = 0.1 + (0.8 * acc) / total;
+    acc += shares[k];
+    const u1 = 0.1 + (0.8 * acc) / total;
+    quadFill(q, u0, 0.7, u1, 0.92, hsl(EXPERT_HUES[k % 4], 75, 58, a * 0.5));
+  }
+}
+
+function drawNodeCard(it, q, a, hue) {
+  const g = ctx.createLinearGradient(q[0].x, q[0].y, q[2].x, q[2].y);
+  g.addColorStop(0, hsl(hue, 55, 25, a * 0.96));
+  g.addColorStop(1, hsl(hue + 20, 50, 13, a * 0.96));
+  quadPath(q, 0, 0, 1, 1);
+  ctx.fillStyle = g;
+  ctx.fill();
+  ctx.strokeStyle = hsl(hue, 75, 62, a * 0.95);
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+
+  if (it.kind === "attention" || it.kind === "brain" || it.kind === "expert") {
+    ctx.strokeStyle = hsl(hue, 70, 70, a * 0.10);
+    ctx.lineWidth = 0.6;
+    const cols = 6, rows = 4;
+    for (let c = 1; c < cols; c++) {
+      const p0 = bq(q, c / cols, 0), p1 = bq(q, c / cols, 1);
+      ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
+    }
+    for (let r = 1; r < rows; r++) {
+      const p0 = bq(q, 0, r / rows), p1 = bq(q, 1, r / rows);
+      ctx.beginPath(); ctx.moveTo(p0.x, p0.y); ctx.lineTo(p1.x, p1.y); ctx.stroke();
+    }
+  }
+
+  const S = Math.hypot(q[1].x - q[0].x, q[1].y - q[0].y);
+  const fs = Math.max(7, Math.min(12, S * 0.055));
+  const title = (u, v, text, h, weight) => {
+    const p = bq(q, u, v);
+    ctx.font = `${weight || "600"} ${fs}px ${SANS}`;
+    ctx.fillStyle = hsl(h || hue, 75, 80, a);
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText(text, p.x, p.y);
+    ctx.textAlign = "left"; ctx.textBaseline = "alphabetic";
+  };
+
+  if (it.kind === "io") { title(0.5, 0.5, it.label); return; }
+
+  if (it.kind === "add") {
+    const c = bq(q, 0.5, 0.5);
+    ctx.strokeStyle = hsl(hue, 80, 72, a);
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(c.x - S * 0.22, c.y); ctx.lineTo(c.x + S * 0.22, c.y);
+    ctx.moveTo(c.x, c.y - S * 0.22); ctx.lineTo(c.x, c.y + S * 0.22);
+    ctx.stroke();
+    return;
+  }
+
+  if (it.kind === "norm") {
+    title(0.5, 0.78, "RMSNorm");
+    for (let k = 0; k < 5; k++) {
+      const p = bq(q, 0.2 + k * 0.15, 0.42);
+      const hh = 0.12 + rnd(k) * 0.2;
+      ctx.strokeStyle = hsl(205, 80, 68, a);
+      ctx.lineWidth = Math.max(1, S * 0.025);
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y - hh * S * 0.4); ctx.lineTo(p.x, p.y + hh * S * 0.4);
+      ctx.stroke();
+    }
+    return;
+  }
+
+  if (it.kind === "attention") {
+    const names = ["Q", "K", "V", "O"];
+    for (let k = 0; k < 4; k++) {
+      const u0 = 0.08 + k * 0.23;
+      quadFill(q, u0, 0.38, u0 + 0.17, 0.72, hsl(172, 70, 55, a * (0.22 + 0.1 * k)));
+      title(u0 + 0.085, 0.30, names[k], 172, "500");
+    }
+    const st = curStep();
+    const d = st ? st.layers[it.li] : null;
+    const nH = d ? d.attn_entropy.length : 8;
+    for (let h = 0; h < nH; h++) {
+      const ent = d ? d.attn_entropy[h] : 0.5;
+      const p = bq(q, 0.1 + (0.8 * h) / Math.max(1, nH - 1), 0.87);
+      ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(1.5, S * 0.012), 0, Math.PI * 2);
+      ctx.fillStyle = hsl(172 + 70 * ent, 75, 45 + 40 * (1 - ent), a);
+      ctx.fill();
+    }
+    title(0.5, 0.97, "ROPE · WINDOW · SDPA", 172, "500");
+    return;
+  }
+
+  if (it.kind === "brain") {
+    title(0.5, 0.95, "SHARED · QUATERNION SPECTRAL", 268, "500");
+    const c = bq(q, 0.22, 0.5);
+    const rx = S * 0.10, ry = rx * 0.45;
+    ctx.strokeStyle = hsl(268, 80, 70, a);
+    ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.ellipse(c.x, c.y, rx, ry, 0, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.ellipse(c.x, c.y, rx * 0.45, ry * 0.45, 0, 0, Math.PI * 2); ctx.stroke();
+    for (let k = 0; k < 8; k++) {
+      const th = (k / 8) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.arc(c.x + Math.cos(th) * rx, c.y + Math.sin(th) * ry, Math.max(1.2, rx * 0.1), 0, Math.PI * 2);
+      ctx.fillStyle = hsl(268, 80, 72, a);
+      ctx.fill();
+    }
+    for (let k = 0; k < 2; k++) {
+      quadFill(q, 0.42 + k * 0.13, 0.3, 0.52 + k * 0.13, 0.66, hsl(268, 65, 52, a * 0.35));
+      title(0.47 + k * 0.13, 0.22, "S" + k, 268, "500");
+    }
+    const pts = [[0.72, 0.32], [0.82, 0.44], [0.72, 0.58], [0.88, 0.60], [0.78, 0.72]];
+    ctx.strokeStyle = hsl(200, 70, 65, a * 0.8);
+    ctx.lineWidth = 1;
+    for (let k = 0; k < pts.length; k++) {
+      const p = bq(q, ...pts[k]);
+      for (let j = k + 1; j < pts.length; j++) {
+        const p2 = bq(q, ...pts[j]);
+        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p2.x, p2.y); ctx.stroke();
+      }
+    }
+    for (const [u, v] of pts) {
+      const p = bq(q, u, v);
+      ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(1.3, S * 0.011), 0, Math.PI * 2);
+      ctx.fillStyle = hsl(200, 75, 70, a);
+      ctx.fill();
+    }
+    quadFill(q, 0.42, 0.78, 0.9, 0.88, hsl(268, 70, 60, a * 0.3));
+    return;
+  }
+
+  if (it.kind === "router") {
+    title(0.5, 0.85, "ROUTER · TOP-2", 200, "500");
+    const st = curStep();
+    const shares = st ? st.layers[it.li].expert_share : [0.25, 0.25, 0.25, 0.25];
+    const total = shares.reduce((s, v) => s + v, 0) || 1;
+    for (let k = 0; k < 4; k++) {
+      const f = shares[k] / total;
+      const u0 = 0.12 + k * 0.19;
+      quadFill(q, u0, 0.5 - f * 0.35, u0 + 0.13, 0.5 + f * 0.35,
+               hsl(EXPERT_HUES[k], 75, 58, a * 0.85));
+      title(u0 + 0.065, 0.2, "e" + (k + 1), EXPERT_HUES[k], "500");
+    }
+    return;
+  }
+
+  if (it.kind === "expert") {
+    title(0.5, 0.8, it.label, hue);
+    for (let r = 0; r < 3; r++) {
+      for (let c = 0; c < 4; c++) {
+        const v = rnd(r * 17 + c * 5 + it.expert * 31);
+        quadFill(q, 0.15 + c * 0.18, 0.28 + r * 0.13,
+                 0.28 + c * 0.18, 0.37 + r * 0.13, hsl(hue, 70, 55, a * (0.15 + v * 0.3)));
+      }
+    }
+    const st = curStep();
+    const f = st ? st.layers[it.li].expert_share[it.expert] : 0.25;
+    quadFill(q, 0.12, 0.9, 0.12 + 0.76 * clamp(f * 2.2, 0.02, 1), 0.96,
+             hsl(hue, 80, 62, a * 0.9));
+  }
+}
+
 function drawSheet(it, drawOrder) {
   const q = quad(it);
   if (q.some((p) => !isFinite(p.x) || !isFinite(p.y))) return;
@@ -462,6 +748,23 @@ function drawSheet(it, drawOrder) {
   if (a <= 0.01 || it.cur.w < 2) return;
   const hue = it.hue;
   const depth = q.reduce((s, p) => s + p.z, 0) / 4;
+
+  if (it.type === "node") {
+    drawNodeCard(it, q, a, hue);
+    if (state.hover === it.id) {
+      ctx.beginPath();
+      ctx.moveTo(q[0].x, q[0].y);
+      for (let i = 1; i < 4; i++) ctx.lineTo(q[i].x, q[i].y);
+      ctx.closePath();
+      ctx.strokeStyle = "rgba(255,255,255,.75)";
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+    it._q = q;
+    it._depth = depth;
+    drawOrder.push(it);
+    return;
+  }
 
   // thickness edge (top face), drawn first
   const th = (it.thick || 20) * clamp(it.cur.w / (it.baseW || 1), 0, 1);
@@ -512,6 +815,8 @@ function drawSheet(it, drawOrder) {
     ctx.beginPath(); ctx.moveTo(l.x, l.y); ctx.lineTo(rr.x, rr.y); ctx.stroke();
   }
 
+  if (it.type === "layer") drawLayerDetail(it, q, a);
+
   // expert share bars on the right edge
   const st = curStep();
   if (st && it.type === "layer" && a > 0.4) {
@@ -557,10 +862,12 @@ function drawLabel(it) {
   if (it.type === "layer") {
     text = "L" + (it.li + 1);
     sub = fmtCompact(LAYERS[it.li].params) + " params";
-  } else {
+  } else if (it.type === "block") {
     const b = LAYERS[it.li].blocks[it.bi];
     text = b.label;
     sub = fmtCompact(b.params);
+  } else {
+    return;
   }
   ctx.font = "600 12px " + SANS;
   const tw = Math.max(ctx.measureText(text).width,
@@ -604,7 +911,7 @@ function frame(now) {
   if (state.view === "model") {
     ctx.clearRect(0, 0, CW, CH);
     drawBackdrop();
-    if (state.expanded !== null) drawConnectors();
+    if (state.expanded !== null) drawEdges();
     const order = [];
     for (const it of items) drawSheet(it, order);
     order.sort((a, b) => b._depth - a._depth);
@@ -629,18 +936,75 @@ function drawBackdrop() {
   }
 }
 
-function drawConnectors() {
-  const e = state.expanded;
-  const layerZ = (e - (N - 1) / 2) * 150;
-  const origin = project(0, 0, layerZ - 120);
-  ctx.strokeStyle = "rgba(120,150,190,.14)";
-  ctx.setLineDash([3, 4]);
-  for (const it of items) {
-    if (it.type !== "block") continue;
-    const p = project(it.cur.x, it.cur.y - it.cur.h / 2, it.cur.z);
-    ctx.beginPath(); ctx.moveTo(origin.x, origin.y); ctx.lineTo(p.x, p.y); ctx.stroke();
-  }
-  ctx.setLineDash([]);
+const EDGE_HUES = { main: 190, res: 45, moe: 28 };
+
+function nodeAnchor(it, side) {
+  const { x, y, z, w, h } = it.cur;
+  if (side === "r") return project(x + w / 2, y, z);
+  if (side === "l") return project(x - w / 2, y, z);
+  if (side === "t") return project(x, y + h / 2, z);
+  return project(x, y - h / 2, z);
+}
+
+function pickSides(a, b) {
+  const dx = b.cur.x - a.cur.x, dy = b.cur.y - a.cur.y;
+  if (Math.abs(dx) >= Math.abs(dy) * 1.1) return dx >= 0 ? ["r", "l"] : ["l", "r"];
+  return dy >= 0 ? ["t", "b"] : ["b", "t"];
+}
+
+function bez(p0, c0, c1, p1, t) {
+  const u = 1 - t;
+  return {
+    x: u * u * u * p0.x + 3 * u * u * t * c0.x + 3 * u * t * t * c1.x + t * t * t * p1.x,
+    y: u * u * u * p0.y + 3 * u * u * t * c0.y + 3 * u * t * t * c1.y + t * t * t * p1.y,
+  };
+}
+
+function drawEdges() {
+  if (state.expanded === null) return;
+  const map = new Map(items.filter((i) => i.type === "node").map((i) => [i.id, i]));
+  const { edges } = flowSpec(state.expanded);
+  const time = performance.now() / 1000;
+  edges.forEach(([from, to, kind], idx) => {
+    const A = map.get(from), B = map.get(to);
+    if (!A || !B || !A._q || !B._q) return;
+    const [sa, sb] = pickSides(A, B);
+    const p0 = nodeAnchor(A, sa), p1 = nodeAnchor(B, sb);
+    if (![p0, p1].every((p) => isFinite(p.x) && isFinite(p.y))) return;
+    const hue = EDGE_HUES[kind] || 190;
+    const alpha = Math.min(A.cur.alpha, B.cur.alpha);
+    const dx = p1.x - p0.x, dy = p1.y - p0.y;
+    const L = Math.hypot(dx, dy) || 1;
+    const bend = (kind === "res" ? 0.35 : kind === "moe" ? 0.18 : 0.08) * L;
+    const ox = (-dy / L) * bend, oy = (dx / L) * bend;
+    const c0 = { x: p0.x + dx * 0.25 + ox, y: p0.y + dy * 0.25 + oy };
+    const c1 = { x: p0.x + dx * 0.75 + ox, y: p0.y + dy * 0.75 + oy };
+    ctx.beginPath();
+    ctx.moveTo(p0.x, p0.y);
+    ctx.bezierCurveTo(c0.x, c0.y, c1.x, c1.y, p1.x, p1.y);
+    ctx.strokeStyle = hsl(hue, 70, 62, alpha * (kind === "main" ? 0.55 : 0.38));
+    ctx.lineWidth = kind === "main" ? 1.5 : 1;
+    if (kind === "res") ctx.setLineDash([5, 4]);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    // arrowhead
+    const ang = Math.atan2(p1.y - c1.y, p1.x - c1.x);
+    const sz = 5.5;
+    ctx.beginPath();
+    ctx.moveTo(p1.x, p1.y);
+    ctx.lineTo(p1.x - Math.cos(ang - 0.45) * sz, p1.y - Math.sin(ang - 0.45) * sz);
+    ctx.lineTo(p1.x - Math.cos(ang + 0.45) * sz, p1.y - Math.sin(ang + 0.45) * sz);
+    ctx.closePath();
+    ctx.fillStyle = hsl(hue, 75, 65, alpha * 0.8);
+    ctx.fill();
+    // travelling data pulse
+    const t = (time * (kind === "main" ? 0.30 : 0.20) + idx * 0.11) % 1;
+    const pt = bez(p0, c0, c1, p1, t);
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, kind === "main" ? 2.4 : 1.8, 0, Math.PI * 2);
+    ctx.fillStyle = hsl(hue, 90, 78, alpha * (0.35 + 0.65 * Math.sin(Math.PI * t)));
+    ctx.fill();
+  });
 }
 
 function hitTest(mx, my) {
@@ -769,8 +1133,41 @@ function renderLayer(li) {
   <div class="block-list">${blocks}</div>`;
 }
 
+function blockFlow(b) {
+  const find = (s) => b.tensors.find((x) => x.name.includes(s));
+  const sh = (t) => (t ? `[${t.shape.join("×")}]` : "");
+  if (b.kind === "attention") return [
+    ["x", `[B, S, ${CFG.d_model}]`],
+    ["q_proj", sh(find("q_proj"))], ["k_proj", sh(find("k_proj"))],
+    ["v_proj", sh(find("v_proj"))],
+    ["RoPE + window", `W = ${fmt(CFG.attn_window)}`],
+    ["SDPA", `[B, ${CFG.n_heads}H, S, S_w]`],
+    ["o_proj", sh(find("o_proj"))],
+  ];
+  if (b.kind === "brain") return [
+    ["x", `[N, ${CFG.d_model}]`],
+    ["torus_spectral 0/1", "FFT2 → quaternion mult → iFFT2"],
+    ["spectral_ae", `${sh(find("enc_kr"))} → ${sh(find("dec_kr"))}`],
+    ["message passing", `${CFG.torus_nodes} torus nodes`],
+    ["readout", sh(find("readout.2.weight"))],
+  ];
+  if (b.kind === "moe") return [
+    ["x", `[N, ${CFG.d_model}]`],
+    ["router", sh(b.tensors[0])],
+    ["top-k", `k = ${CFG.top_k} of ${CFG.n_experts}`],
+    ["experts", "gate · up → SwiGLU → down"],
+    ["combine", "Σ wₑ · Eₑ(x)"],
+  ];
+  if (b.kind === "norm") return [["x", "[…, D]"], ["rms", "x / rms(x) · γ"]];
+  return [];
+}
+
 function renderBlock(li, bi) {
   const b = LAYERS[li].blocks[bi];
+  const flow = blockFlow(b);
+  const flowHtml = flow.length ? `<h3>Matrix flow</h3><div class="flow">${flow.map(
+    ([op, shape], i) => `<div class="flow-row"><span class="idx">${i + 1}</span>
+      <span class="op">${esc(op)}</span><span class="shape">${esc(shape)}</span></div>`).join("")}</div>` : "";
   const cards = b.tensors.map((t, ti) => `
     <button class="tensor-card" data-act="tensor" data-li="${li}" data-bi="${bi}" data-ti="${ti}">
       <span class="dot" style="background:hsl(${KIND_COLOR[b.kind] || 210},65%,55%)"></span>
@@ -797,6 +1194,7 @@ function renderBlock(li, bi) {
   </div>
   ${meta}
   <div class="chips"><span class="tag">params <b>${fmt(b.params)}</b></span></div>
+  ${flowHtml}
   <h3>Tensors</h3>
   <div class="block-list">${cards}</div>
   ${experts}`;
@@ -1108,7 +1506,7 @@ canvas.addEventListener("pointermove", (e) => {
   if (hit) {
     hint.textContent = hit.type === "layer"
       ? `Layer ${hit.li + 1} · ${fmt(LAYERS[hit.li].params)} params`
-      : LAYERS[hit.li].blocks[hit.bi].label + " · click to inspect";
+      : (hit.label || LAYERS[hit.li].blocks[hit.bi].label) + " · click to inspect";
     hint.classList.add("on");
     canvas.style.cursor = "pointer";
   } else {
@@ -1127,7 +1525,8 @@ canvas.addEventListener("pointerup", (e) => {
   const hit = hitTest(e.clientX - r.left, e.clientY - r.top);
   if (!hit) { if (state.expanded !== null) collapse(); return; }
   if (hit.type === "layer") select({ type: "layer", li: hit.li });
-  else select({ type: "block", li: hit.li, bi: hit.bi });
+  else if (hit.ti != null) select({ type: "tensor", li: hit.li, bi: hit.bi, ti: hit.ti });
+  else if (hit.bi != null) select({ type: "block", li: hit.li, bi: hit.bi });
 });
 canvas.addEventListener("pointerleave", () => { dragStart = null; state.hover = null; });
 canvas.addEventListener("wheel", (e) => {

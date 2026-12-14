@@ -102,6 +102,25 @@ make test-longctx     # chunked CE, window attention, shards, YaRN, loss module
 
 Environment for mixed Turing/Ampere cards lives in `scripts/env.sh` (`CUDA_DEVICE_ORDER=PCI_BUS_ID`, `NCCL_P2P_DISABLE=1`). Device indices are never hardcoded: `topogpt3/devices.py` maps ranks to GPUs by VRAM. The plan with per-task acceptance criteria is `plans/longctx_ddp.md`.
 
+### TopoGPT3 Atlas
+
+The [`atlas/`](atlas/) directory holds an offline, single-file 3D explorer of a
+trained checkpoint and one real greedy pass: orbitable layer stack with the
+internal attention / torus / MoE structure drawn on every sheet, an expandable
+layer that fans out into the full computation graph (residual adds, router and
+experts, spectral torus, readout) with animated data pulses, tensor inspection
+with heatmaps and exact row · hidden products, spectral singular values, phase
+delta, expert routing shares, a token timeline and a parameter treemap.
+Open [`atlas/index.html`](atlas/index.html) directly in a browser, or
+regenerate it from a checkpoint (or from `topogpt3.weights`) with:
+
+```
+python atlas/export_atlas.py
+```
+
+The exporter reads real weights, records the trace with hooks and embeds the
+JSON into `atlas/template.html`. Open the result directly in a browser.
+
 ## Topo J-Lens
 
 The Jacobian lens transports intermediate residual-stream activations into
@@ -815,6 +834,10 @@ Shared math lives in `topogpt3/rewards.py` (`grpo_loss`, `dpo_loss_fn`,
 │   ├── sandbox.py             sandboxed test executor
 │   ├── analysis.py            pass@k / metrics reporting
 │   └── diag_static.py         static checkpoint diagnostics (kappa, delta, winding, context-length)
+├── atlas/                     offline 3D model explorer (see "TopoGPT3 Atlas")
+│   ├── export_atlas.py        weights + inference trace -> embedded JSON
+│   ├── template.html          viewer source (canvas graph, inspector, timeline)
+│   └── index.html             generated single-file atlas (open in a browser)
 ├── topogpt3.c                 standalone C inference engine (~2000 lines)
 ├── convert_weights.py         safetensors to float32 binary converter
 ├── convert_weights_minios.py  safetensors to float16 binary converter (MiniOS)
