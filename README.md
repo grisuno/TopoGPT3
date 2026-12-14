@@ -28,12 +28,13 @@ Most code language models scale through size. TopoGPT3 explores the opposite dir
 
 - Autoregressive transformer with complex-valued spectral operators.
 - Quaternion-inspired layers for parameter efficiency.
+- Explicit algebra specification: activations are carried *split* into four real groups, the base block is `n=4`, and `SPECTRAL_ALGEBRA` selects the full Hamilton product (`hamilton`, default) or a componentwise product with structured tying (`tying`). Parameter counts are real scalars stored, so a complex weight counts as two.
 - A Gauss-style optimization for complex multiplication: three real multiplications per contraction instead of four.
 - Sliding window attention (`ATTN_WINDOW`) with configurable window size to control KV-cache memory footprint in long sequences. Set to 0 for full attention or a positive integer for local attention with O(W * S) complexity.
 - Latent memory tokens (`N_MEMORY_TOKENS`) for fixed-size context compression across long sequence segments.
 - Approximately 24.5M parameters at the default `small` scale.
 
-The base architecture lives in `topogpt3/model.py`. The curriculum trainer and the Grassmannian / Fisher / phase diagnostics live in `topogpt3/train.py`.
+The base architecture lives in `topogpt3/model.py`. The curriculum trainer lives in `topogpt3/train.py`; the shared metric registry and null-model helpers live in `topogpt3/diagnostics.py`.
 
 ## Training pipeline
 
@@ -50,12 +51,13 @@ Mixed precision is used on a single GPU. Checkpoints are written atomically to `
 
 ## Optimization diagnostics
 
-At regular intervals the trainer extracts the kernel tensor, performs a truncated SVD on the leading 16 modes, normalizes them, and records:
+At regular intervals the trainer extracts the kernel tensor, performs a truncated SVD on the leading 16 modes, normalizes them, and records the metric registry defined in `topogpt3/diagnostics.py`:
 
-- accumulated phase between consecutive normalized dominant kernels,
-- net angular drift `W` (a winding-like proxy),
-- empirical Fisher spectral gap `Delta_F = lambda_r - lambda_{r+1}`,
-- dominant rank `r` from an elbow rule on the singular values.
+- `sigma_i`: leading singular values, always reported next to their initialization value.
+- `gamma_P`: accumulated Pancharatnam phase between consecutive normalized dominant kernels. The path is open, so it is gauge-dependent and not quantized.
+- `W`: net angular drift in turns, `(1/2pi) sum d arg <K_t | K_{t+1}>`. It is **not a winding number**: `|W| < 1` means that not even one complete turn was accumulated. A gauge-fixed variant is recorded as well.
+- `Delta_F`: empirical Fisher gap `lambda_r - lambda_{r+1}`, reported with `lambda_r`, `lambda_{r+1}`, the normalized gap `Delta_F/(lambda_r+lambda_{r+1})` and a Marchenko-Pastur null at the same aspect ratio.
+- `r`: dominant rank from an elbow rule on the singular values, plus `rank_init`.
 
 Reported results from the first tier (CodeAlpaca, two epochs):
 
@@ -68,19 +70,34 @@ Reported results from the first tier (CodeAlpaca, two epochs):
 - dominant rank: stable at `r = 16`
 - leading singular values: about `[2.383, 2.246]`
 - Fisher gap `Delta_F`: about `1.347e-3`
-- maximum observed `|W|`: about `0.55`
+- maximum observed `|W|`: about `0.55` (about 3.46 rad, less than one turn)
 
-The dominant kernels do not grow only in magnitude; their evolution shows persistent directional structure in phase space. Angular drift statistics stay bounded and accumulate coherently rather than diffusing like an unconstrained random walk. This is treated as an empirical observation, not as evidence of a formal topological invariant.
+These are measurements, not evidence of learned structure. Positivity of `Delta_F` is generic for distinct eigenvalues, the phase path is open and sub-turn, and spectral stability is uninformative without the initialization and random-weight controls. The values above are preserved from the May 2026 logs; the interpretation is revised in `new_topogpt3.md`.
+
+### Pre-registered controls
+
+```bash
+python eval/diag_static.py --controls
+```
+
+The controls add, in the same JSON record:
+
+- initialization spectrum and random-weight ablation with the identical pipeline,
+- a surrogate test for `W` (sign randomization; a plain shuffle leaves the sum invariant and tests nothing),
+- gauge fixing (canonical `U(1)` phase per subspace column),
+- a closed loop `init -> trained -> init` with a gauge-invariance residual,
+- `kappa_eps` over `eps in {1e-2, 1e-4, 1e-6, 1e-8, 1e-10}` (a collapse to 1 is a convergence threshold, not isotropy),
+- the consecutive singular-spacing ratio `r` (Poisson 0.3863, GOE 0.5307, GUE ~0.6027; unfolding is not applied).
 
 ### Context-length diagnostic
 
-A static analysis mode evaluates Fisher gap and phase discretization as a function of input sequence length. This helps detect phase collapse -- the degrading of long-range coherence when distant tokens suffer destructive interference in the complex-valued attention space:
+A static analysis mode evaluates the Fisher gap and phase concentration as a function of input sequence length. This helps detect phase collapse -- the degrading of long-range coherence when distant tokens suffer destructive interference in the complex-valued attention space:
 
 ```
 python eval/diag_static.py --context-diagnostic
 ```
 
-Output is a JSON record at `eval/runs/diag_static_<timestamp>.jsonl` containing Fisher gap, kappa, delta (phase discretization), and leading singular values for each tested context length. A `phase_collapse_at_ctx` field signals whether delta drops below 0.01 at any context length, indicating that phase wrapping or destructive interference may be impeding long-range dependencies.
+Output is a JSON record at `eval/runs/diag_static_<timestamp>.jsonl` containing the raw and normalized Fisher gap, its Marchenko-Pastur comparison, kappa, phase concentration between consecutive frequency-window subspaces, and leading singular values for each tested context length. A `phase_collapse_at_ctx` field signals whether delta drops below 0.01 at any context length.
 
 ### Long-context training and asymmetric DDP
 
@@ -421,7 +438,7 @@ Two engines share the same checkpoint:
 - `topogpt3.inference`: standard sampler. Loads weights from safetensors, aligns the architecture configuration against the stored tensors, and performs autoregressive generation with top-k filtering and a repetition penalty.
 - `topogpt3.inference_hrm`: hierarchical recursive reasoning sampler. Adds no new trainable parameters. The pretrained transformer layers are reused as the step function of a low-level and high-level latent refinement loop, with a short persistence window across emitted tokens. Halting is governed by the empirical stabilization of the latent state.
 
-HRM is intended to study iterative latent transport at inference time. At the current training stage it preserves syntactic coherence and formatting but does not yield large qualitative improvements in algorithmic correctness; the diagnostics remain stable while high-level convergence events are rare.
+HRM is intended to study iterative latent transport at inference time. At the current training stage it preserves syntactic coherence and formatting but does not yield large qualitative improvements in algorithmic correctness. Counting conventions are explicit: a *convergence event* is the high-level attractor threshold being met after the configured minimum iterations, while a *safety halt* is an episode ended by the divergence guard or by the global layer-call cap. Both safety exits are reported separately (`drift_guard_halts`, `iteration_cap_halts`); a safety halt is not a convergence. Low-level iterations are cumulative across the nested high-level passes.
 
 ### Auto-continuation
 
