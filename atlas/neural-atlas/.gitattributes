@@ -1,0 +1,7 @@
+* text=auto
+/index.html -diff -text linguist-generated=true
+data/*.bin binary
+data/*.json linguist-generated=true
+data/LICENSE-QWEN.txt text eol=lf
+docs/*.png binary
+docs/*.mp4 binary

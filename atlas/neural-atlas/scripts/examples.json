@@ -1,0 +1,18 @@
+{
+  "fox": [
+    "The quick brown fox",
+    4
+  ],
+  "sky": [
+    "A rainbow appears when",
+    4
+  ],
+  "france": [
+    "The capital of France is",
+    4
+  ],
+  "network": [
+    "A neural network is",
+    4
+  ]
+}

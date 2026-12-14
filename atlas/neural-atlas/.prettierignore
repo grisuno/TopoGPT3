@@ -1,0 +1,7 @@
+node_modules/
+.cache/
+.venv/
+artifacts/
+/index.html
+data/
+package-lock.json

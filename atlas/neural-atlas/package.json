@@ -1,0 +1,37 @@
+{
+  "name": "qwen-atlas",
+  "version": "1.0.0",
+  "description": "Explore a real Qwen4 inference trace in Three.js",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "dev": "node scripts/dev.mjs",
+    "live": ".venv/bin/python scripts/live.py",
+    "test": "node --test tests/*.test.mjs",
+    "test:browser": "node tests/browser.mjs",
+    "test:zoom": "node tests/zoom.mjs",
+    "test:fallback": "node tests/browser.mjs --fallback",
+    "test:webkit": "node tests/browser.mjs --webkit",
+    "test:live": "node tests/live.mjs",
+    "test:dev": "node tests/dev.mjs",
+    "format": "prettier --write src tests scripts/*.mjs",
+    "format:check": "prettier --check src tests scripts/*.mjs"
+  },
+  "engines": {
+    "node": ">=20.19"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "5.3.2",
+    "@fontsource-variable/space-grotesk": "5.3.1",
+    "@fontsource/ibm-plex-mono": "5.3.2",
+    "fflate": "0.8.3",
+    "lucide": "1.91.0",
+    "three": "0.187.0"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "playwright": "1.61.1",
+    "prettier": "3.8.3"
+  }
+}

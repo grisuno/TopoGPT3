@@ -1,0 +1,142 @@
+{
+ "embed_tokens": [
+  0,
+  16,
+  16
+ ],
+ "lm_head": [
+  256,
+  16,
+  16
+ ],
+ "memory_tokens": [
+  512,
+  1,
+  256
+ ],
+ "final_norm.weight": [
+  768,
+  1,
+  256
+ ],
+ "attn.q_proj": [
+  1024,
+  16,
+  16
+ ],
+ "attn.k_proj": [
+  1280,
+  16,
+  16
+ ],
+ "attn.v_proj": [
+  1536,
+  16,
+  16
+ ],
+ "attn.o_proj": [
+  1792,
+  16,
+  16
+ ],
+ "attn.temperature": [
+  2048,
+  1,
+  1
+ ],
+ "norm1.weight": [
+  2049,
+  1,
+  256
+ ],
+ "norm2.weight": [
+  2305,
+  1,
+  256
+ ],
+ "topo_brain.router": [
+  2561,
+  4,
+  16
+ ],
+ "topo_brain.shared_expert.node_embed": [
+  2625,
+  8,
+  16
+ ],
+ "topo_brain.shared_expert.edge_quat": [
+  2753,
+  4,
+  4
+ ],
+ "topo_brain.shared_expert.torus_proj.0": [
+  2769,
+  4,
+  64
+ ],
+ "topo_brain.shared_expert.torus_proj.2": [
+  3025,
+  4,
+  16
+ ],
+ "topo_brain.shared_expert.node_net": [
+  3089,
+  4,
+  64
+ ],
+ "topo_brain.shared_expert.readout.0": [
+  3345,
+  16,
+  16
+ ],
+ "topo_brain.shared_expert.readout.2": [
+  3601,
+  16,
+  16
+ ],
+ "topo_brain.shared_expert.spectral_ae.enc_proj": [
+  3857,
+  4,
+  64
+ ],
+ "topo_brain.shared_expert.spectral_ae.dec_proj": [
+  4113,
+  4,
+  32
+ ],
+ "topo_brain.shared_expert.spectral_ae.torus_spectral.0": [
+  4241,
+  16,
+  16
+ ],
+ "topo_brain.experts.gate_proj": [
+  4497,
+  16,
+  16
+ ],
+ "topo_brain.experts.up_proj": [
+  4753,
+  16,
+  16
+ ],
+ "topo_brain.experts.down_proj": [
+  5009,
+  16,
+  16
+ ],
+ "attn.q_proj[0]": [
+  5265,
+  1,
+  256
+ ],
+ "topo_brain.router[0]": [
+  5521,
+  1,
+  256
+ ],
+ "topo_brain.shared_expert.torus_proj.2[0]": [
+  5777,
+  1,
+  256
+ ]
+}

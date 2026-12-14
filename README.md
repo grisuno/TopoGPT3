@@ -104,22 +104,26 @@ Environment for mixed Turing/Ampere cards lives in `scripts/env.sh` (`CUDA_DEVIC
 
 ### TopoGPT3 Atlas
 
-The [`atlas/`](atlas/) directory holds an offline, single-file 3D explorer of a
-trained checkpoint and one real greedy pass: orbitable layer stack with the
-internal attention / torus / MoE structure drawn on every sheet, an expandable
-layer that fans out into the full computation graph (residual adds, router and
-experts, spectral torus, readout) with animated data pulses, tensor inspection
-with heatmaps and exact row · hidden products, spectral singular values, phase
-delta, expert routing shares, a token timeline and a parameter treemap.
-Open [`atlas/index.html`](atlas/index.html) directly in a browser, or
-regenerate it from a checkpoint (or from `topogpt3.weights`) with:
+The [`atlas/`](atlas/) directory holds an offline, single-file 3D explorer of
+TopoGPT3 built on the [Neural Atlas](https://github.com/sashasaw/qwen-atlas/)
+Three.js/WebGL viewer. It renders the real weights and real greedy passes: an
+orbitable decoder stack, layers that unfold into attention, the
+QuaternionTorusBrain and routed experts, token playback with a timeline, a
+vector/expert/matrix inspector with numerical probes, a parameter map and a
+field guide.
+Open [`atlas/index.html`](atlas/index.html) directly in a browser. To regenerate
+it from `topogpt3.weights`:
 
 ```
-python atlas/export_atlas.py
+python atlas/neural-atlas/scripts/record_topogpt3.py
+cd atlas/neural-atlas && npm ci && npm run build
+cp index.html ../index.html
 ```
 
-The exporter reads real weights, records the trace with hooks and embeds the
-JSON into `atlas/template.html`. Open the result directly in a browser.
+The recorder runs the model on CPU, captures the forward pass with hooks and
+writes `config.json`, `shapes.json`, weight crops and four token recordings in
+the viewer's data format. The viewer source is under
+[`atlas/neural-atlas/`](atlas/neural-atlas/).
 
 ## Topo J-Lens
 

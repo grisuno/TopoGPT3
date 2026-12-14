@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>Neural Atlas · TopoGPT3 in 3D</title>
+    <meta
+      name="description"
+      content="Watch a real TopoGPT3 token move through its spectral decoder in 3D. Inspect its vectors, attention, expert routes, parameter counts and next-token probabilities."
+    />
+    <meta name="theme-color" content="#080b12" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='11' fill='%230b101a'/%3E%3Cpath d='M20 4 36 13 20 22 4 13ZM4 20 20 29 36 20M4 27 20 36 36 27' stroke='%2356efe1' fill='none' stroke-width='3'/%3E%3C/svg%3E"
+    />
+    <style>
+      /* STYLES */
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <header class="navbar">
+        <div class="brand">
+          <svg aria-hidden="true" viewBox="0 0 40 40" width="36" height="36">
+            <defs>
+              <linearGradient id="prism" x1="0" x2=".85" y1="0" y2="1">
+                <stop stop-color="#96fff3" />
+                <stop offset=".52" stop-color="#49e7d9" />
+                <stop offset="1" stop-color="#43aeff" />
+              </linearGradient>
+            </defs>
+            <g
+              stroke="url(#prism)"
+              fill="none"
+              stroke-width="2.4"
+              stroke-linejoin="round"
+              stroke-linecap="round"
+            >
+              <path d="M20 3 36 12.2 20 21.3 4 12.2Z" fill="#4ff0d9" fill-opacity=".13" />
+              <path d="M10 16 4 19.6 20 28.8 36 19.6 30 16M10 23.3 4 27 20 36.3 36 27 30 23.3" />
+              <path d="m12 12.2 8-4.6 8 4.6-8 4.5Z" stroke="none" fill="url(#prism)" />
+            </g>
+          </svg>
+          <span>Neural Atlas</span>
+        </div>
+        <nav aria-label="Explorer views">
+          <button data-view="model" aria-current="page">
+            <i data-icon="Box 17"></i>Model<span class="extended"> view</span>
+          </button>
+          <button data-view="layer">
+            <i data-icon="Layers 17"></i>Layer<span class="extended"> view</span>
+          </button>
+          <button data-view="scale"><i data-icon="ChartNoAxesColumn 18"></i>Parameters</button>
+        </nav>
+        <div class="header-tools">
+          <button class="text-button" data-action="guide" aria-label="Field guide">
+            <i data-icon="BookOpen 17"></i><span>Field guide</span>
+          </button>
+          <span class="divider"></span>
+          <button
+            class="square"
+            data-action="settings"
+            title="Display & shortcuts"
+            aria-label="Display and shortcuts"
+          >
+            <i data-icon="Settings 18"></i>
+          </button>
+        </div>
+      </header>
+      <main>
+        <section id="explorer" aria-label="3D network and inspector">
+          <div class="stage">
+            <div class="stage-top">
+              <div id="model-title">
+                <div class="title-row">
+                  <svg class="qwen-logo" viewBox="0 0 24 24" aria-hidden="true">
+                    <defs>
+                      <linearGradient id="qwen-tint" x1="0" y1="0" x2="1" y2="1">
+                        <stop offset="0" stop-color="#7f7cff" />
+                        <stop offset="1" stop-color="#5a4fe0" />
+                      </linearGradient>
+                    </defs>
+                    <path
+                      fill="url(#qwen-tint)"
+                      d="M12.604 1.34c.393.69.784 1.382 1.174 2.075a.18.18 0 00.157.091h5.552c.174 0 .322.11.446.327l1.454 2.57c.19.337.24.478.024.837-.26.43-.513.864-.76 1.3l-.367.658c-.106.196-.223.28-.04.512l2.652 4.637c.172.301.111.494-.043.77-.437.785-.882 1.564-1.335 2.34-.159.272-.352.375-.68.37-.777-.016-1.552-.01-2.327.016a.099.099 0 00-.081.05 575.097 575.097 0 01-2.705 4.74c-.169.293-.38.363-.725.364-.997.003-2.002.004-3.017.002a.537.537 0 01-.465-.271l-1.335-2.323a.09.09 0 00-.083-.049H4.982c-.285.03-.553-.001-.805-.092l-1.603-2.77a.543.543 0 01-.002-.54l1.207-2.12a.198.198 0 000-.197 550.951 550.951 0 01-1.875-3.272l-.79-1.395c-.16-.31-.173-.496.095-.965.465-.813.927-1.625 1.387-2.436.132-.234.304-.334.584-.335a338.3 338.3 0 012.589-.001.124.124 0 00.107-.063l2.806-4.895a.488.488 0 01.422-.246c.524-.001 1.053 0 1.583-.006L11.704 1c.341-.003.724.032.9.34zm-3.432.403a.06.06 0 00-.052.03L6.254 6.788a.157.157 0 01-.135.078H3.253c-.056 0-.07.025-.041.074l5.81 10.156c.025.042.013.062-.034.063l-2.795.015a.218.218 0 00-.2.116l-1.32 2.31c-.044.078-.021.118.068.118l5.716.008c.046 0 .08.02.104.061l1.403 2.454c.046.081.092.082.139 0l5.006-8.76.783-1.382a.055.055 0 01.096 0l1.424 2.53a.122.122 0 00.107.062l2.763-.02a.04.04 0 00.035-.02.041.041 0 000-.04l-2.9-5.086a.108.108 0 010-.113l.293-.507 1.12-1.977c.024-.041.012-.062-.035-.062H9.2c-.059 0-.073-.026-.043-.077l1.434-2.505a.107.107 0 000-.114L9.225 1.774a.06.06 0 00-.053-.031zm6.29 8.02c.046 0 .058.02.034.06l-.832 1.465-2.613 4.585a.056.056 0 01-.05.029.058.058 0 01-.05-.029L8.498 9.841c-.02-.034-.01-.052.028-.054l.216-.012 6.722-.012z"
+                    />
+                  </svg>
+                  <h1>TopoGPT3</h1>
+                  <button class="info" title="About this model" aria-label="About TopoGPT3" data-action="about">
+                    <i data-icon="Info 16"></i>
+                  </button>
+                </div>
+                <div class="model-stats">
+                  <span><b>24.5M</b> parameters</span><i></i><span><b>6</b> layers</span><i></i
+                  ><span><b>8</b> heads</span><i></i
+                  ><span><b>4</b> experts<span class="optional"> / layer</span></span>
+                </div>
+              </div>
+              <div id="layer-title" hidden>
+                <div class="title-row">
+                  <h1 id="layer-name">Layer 01</h1>
+                  <button
+                    class="info"
+                    data-action="layerHelp"
+                    title="Understand this layer"
+                    aria-label="Understand this layer"
+                  >
+                    <i data-icon="Info 16"></i>
+                  </button>
+                </div>
+                <div class="model-stats" id="layer-stats"></div>
+              </div>
+              <div class="top-actions">
+                <button id="layers-menu" class="select" data-popup="layers" aria-expanded="false" hidden>
+                  <i data-icon="Layers 16"></i>Layers<i data-icon="ChevronDown 14"></i>
+                </button>
+                <button
+                  id="show-panel"
+                  class="square"
+                  data-action="panel"
+                  title="Show inspector"
+                  aria-label="Show inspector"
+                  hidden
+                >
+                  <i data-icon="PanelRightOpen 18"></i>
+                </button>
+              </div>
+            </div>
+            <div id="viewport">
+              <canvas
+                id="network"
+                tabindex="0"
+                aria-describedby="network-hint"
+                aria-label="Interactive 3D diagram of TopoGPT3. Drag to orbit, zoom on a layer to open it, or use the arrow keys to find a layer and Enter to expand it."
+              ></canvas>
+              <div class="labels"></div>
+              <div class="hover" id="network-hint" role="tooltip" hidden></div>
+            </div>
+            <div class="stage-foot">
+              <div class="layer-scope">
+                <button
+                  id="layer-alone"
+                  role="switch"
+                  aria-checked="false"
+                  title="Toggle the surrounding layers (O)"
+                  data-action="isolate"
+                  hidden
+                >
+                  <i aria-hidden="true"></i>Only this layer
+                </button>
+                <span>Scroll out to return to model</span>
+              </div>
+              <div class="instructions">
+                <span><i data-icon="Orbit 15"></i>Drag to orbit</span>
+                <span><i data-icon="Mouse 15"></i>Zoom on a layer to open it</span>
+                <span><i data-icon="MousePointer2 15"></i>Click to inspect</span>
+              </div>
+              <div class="touch-hint"><i data-icon="Orbit 15"></i>Hold for info · Pinch to open</div>
+              <div class="camera">
+                <div class="button-pair">
+                  <button class="square" data-action="minus" title="Zoom out (−)" aria-label="Zoom out">
+                    <i data-icon="Minus 17"></i></button
+                  ><button class="square" data-action="plus" title="Zoom in (+)" aria-label="Zoom in">
+                    <i data-icon="Plus 17"></i>
+                  </button>
+                </div>
+                <button class="square" data-action="resetView" aria-label="Reset view" title="Reset view (R)">
+                  <i data-icon="Scan 17"></i>
+                </button>
+                <button
+                  class="square"
+                  data-action="fullscreen"
+                  aria-label="Full screen"
+                  title="Full screen (F)"
+                >
+                  <i data-icon="Maximize 17"></i>
+                </button>
+              </div>
+            </div>
+          </div>
+          <aside id="inspector" aria-label="Inspector" class="panel"></aside>
+        </section>
+        <section id="parameters" hidden aria-label="Parameter explorer"></section>
+      </main>
+      <footer id="player" class="panel" aria-label="Token playback">
+        <div class="sequence">
+          <button class="select" data-popup="examples" aria-label="Change example" aria-expanded="false">
+            <i data-icon="TextQuote 16"></i><span>Example</span><i data-icon="ChevronDown 15"></i>
+          </button>
+          <span class="divider"></span>
+          <div id="sentence" aria-label="Prompt and completion"></div>
+          <div class="sequence-end">
+            <span class="token-total"><span id="token-count"></span> tokens</span>
+            <button
+              class="square"
+              data-action="format"
+              title="Show joined text"
+              aria-label="Show joined text"
+              aria-pressed="false"
+            >
+              <i data-icon="Type 16"></i>
+            </button>
+          </div>
+        </div>
+        <div class="timeline">
+          <div class="track">
+            <div id="elapsed"></div>
+            <div id="marks"></div>
+            <div id="knob"></div>
+          </div>
+          <input
+            type="range"
+            min="0"
+            value="0"
+            step="1"
+            max="819"
+            id="scrub"
+            aria-label="Move through tokens and layers"
+          />
+        </div>
+        <div class="transport">
+          <div class="controls">
+            <button
+              class="square"
+              aria-label="Restart from prompt"
+              title="Restart from prompt (Home)"
+              data-action="restart"
+            >
+              <i data-icon="RotateCcw 17"></i>
+            </button>
+            <button class="square" aria-label="Previous token" title="Previous token (←)" data-action="back">
+              <i data-icon="StepBack 20"></i>
+            </button>
+            <button class="play" data-action="play" title="Play (Space)" aria-label="Play">
+              <i data-icon="Play 20"></i>
+            </button>
+            <button class="square" aria-label="Next token" title="Next token (→)" data-action="next">
+              <i data-icon="StepForward 20"></i>
+            </button>
+            <span class="divider"></span>
+            <button
+              id="speed"
+              class="small-select"
+              data-popup="speeds"
+              aria-label="Playback speed"
+              aria-expanded="false"
+            >
+              <i data-icon="Gauge 16"></i><span>1×</span><i data-icon="ChevronDown 14"></i>
+            </button>
+            <button
+              id="unit"
+              title="Change step size"
+              class="small-select"
+              data-popup="steps"
+              aria-expanded="false"
+            >
+              <span class="muted">Step by </span><span id="unit-name">Token</span
+              ><i data-icon="ChevronDown 14"></i>
+            </button>
+          </div>
+          <button id="now" data-popup="layers" aria-expanded="false" title="Jump to any layer">
+            <span id="now-dot"></span><span id="now-text">Token embedding</span
+            ><i data-icon="ChevronDown 14"></i>
+          </button>
+          <div class="recording">
+            <button data-action="about" class="text-button" title="How this trace was recorded">
+              <i data-icon="Activity 15"></i>Recorded inference
+            </button>
+          </div>
+        </div>
+      </footer>
+    </div>
+    <div id="popover" class="popover" hidden></div>
+    <dialog id="modal" aria-labelledby="dialog-title"></dialog>
+    <div class="sr-only" role="status" id="announce"></div>
+    <noscript>Enable JavaScript to explore the recorded neural network.</noscript>
+    <!-- BINARY -->
+    <script>
+      /* JS */
+    </script>
+  </body>
+</html>

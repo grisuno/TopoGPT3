@@ -1,0 +1,234 @@
+/* The label and its animated leader use the camera's projected coordinates. */
+#viewport .hover {
+  position: absolute;
+  inset: 0;
+  z-index: 8;
+  pointer-events: none;
+  perspective: 920px;
+  overflow: hidden;
+}
+.hover .tether {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  inset: 0;
+  overflow: visible;
+  color: var(--tone);
+  filter: drop-shadow(0 1px 1px #020500) drop-shadow(0 0 5px color-mix(in srgb, var(--tone) 58%, transparent));
+}
+.tether path {
+  stroke: color-mix(in srgb, var(--tone) 67%, white);
+  fill: none;
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+  animation: trace-out 0.24s cubic-bezier(0.2, 0.7, 0.25, 1) both;
+}
+.pin-halo {
+  fill: color-mix(in srgb, var(--tone) 50%, transparent);
+  stroke: var(--tone);
+  stroke-width: 1;
+}
+.pin {
+  fill: white;
+}
+.tip-card {
+  position: absolute;
+  width: min(275px, calc(100% - 16px));
+  padding: 15px 17px 14px;
+  border-radius: 13px;
+  background: linear-gradient(135deg, color-mix(in srgb, var(--tone) 8%, #0f1622), #0e1521 80%);
+  border: 1px solid color-mix(in srgb, var(--tone) 41%, #1d293d);
+  box-shadow:
+    0 18px 52px #000b,
+    0 0 24px color-mix(in srgb, var(--tone) 9%, transparent);
+  animation: tip-fly 0.33s cubic-bezier(0.19, 0.82, 0.26, 1) 0.06s both;
+}
+#viewport .hover.instant :is(.tip-card, .tether path) {
+  animation: none;
+}
+@keyframes trace-out {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+@keyframes tip-fly {
+  from {
+    opacity: 0;
+    transform: translate3d(var(--fly), var(--rise), -110px) rotateY(var(--tilt)) scale(0.68);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) rotateY(0) scale(1);
+  }
+}
+.tip-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font: 11px var(--mono);
+  color: var(--sub);
+}
+.tip-meta span:first-child {
+  color: color-mix(in srgb, var(--tone) 61%, white);
+  font-size: 11px;
+  letter-spacing: 0.065em;
+  text-transform: uppercase;
+}
+.tip-card strong {
+  display: block;
+  margin: 9px 0 5px;
+  letter-spacing: -0.03em;
+  font: 600 18px/1.25 var(--head);
+  overflow-wrap: anywhere;
+}
+.tip-card p {
+  font-size: 13px;
+  line-height: 1.5;
+  letter-spacing: -0.01em;
+  color: #c1cddd;
+  overflow-wrap: anywhere;
+}
+.tip-fact {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid #2d394b;
+  font-size: 11.5px;
+  color: color-mix(in srgb, var(--tone) 61%, white);
+  font-weight: 500;
+}
+.tip-fact svg {
+  flex: none;
+}
+.labels .annotation.obscured {
+  opacity: 0 !important;
+  pointer-events: none;
+}
+.labels .annotation.bank-label {
+  font: 11px var(--mono);
+  color: #a0afc7;
+  gap: 4px;
+}
+.bank-label svg {
+  color: var(--tint);
+}
+#viewport[data-state='opening'] .annotation,
+#viewport[data-state='closing'] .annotation {
+  pointer-events: none;
+}
+#network:focus-visible {
+  outline: 1px solid #43777d;
+  outline-offset: -4px;
+  border-radius: 12px;
+}
+#explorer .layer-scope {
+  display: none;
+}
+#explorer.is-layer .layer-scope {
+  display: flex;
+  align-items: center;
+  gap: 22px;
+}
+#explorer.is-layer :is(.instructions, .touch-hint) {
+  display: none;
+}
+.layer-scope > span {
+  font-size: 12px;
+  color: #8c9ab1;
+}
+#layer-alone {
+  font-size: 12px;
+  gap: 9px;
+  min-height: 33px;
+  padding: 0 12px;
+  color: #bdcadc;
+  background: #101721bc;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  pointer-events: auto;
+}
+#layer-alone i {
+  position: relative;
+  display: inline-block;
+  width: 25px;
+  height: 14px;
+  background: #344052;
+  transition: background 0.18s;
+  border-radius: 20px;
+}
+#layer-alone i:after {
+  content: '';
+  display: block;
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 100%;
+  background: #d9e5f5;
+  transition: transform 0.22s;
+}
+#layer-alone:hover {
+  border-color: #516879;
+}
+#layer-alone[aria-checked='true'] {
+  color: var(--teal);
+  border-color: #2b5557;
+  background: #12262c;
+}
+#layer-alone[aria-checked='true'] i {
+  background: var(--teal);
+}
+#layer-alone[aria-checked='true'] i:after {
+  background: #0c2227;
+  transform: translateX(11px);
+}
+@media (max-width: 1050px) {
+  .layer-scope > span {
+    display: none;
+  }
+}
+@media (max-width: 660px), (max-height: 620px) {
+  .tip-card {
+    width: min(314px, calc(100% - 16px));
+    padding: 8px 11px;
+  }
+  .tip-meta,
+  .tip-meta span:first-child {
+    font-size: 10px;
+  }
+  .tip-card strong {
+    font-size: 15px;
+    margin-block: 4px 3px;
+  }
+  .tip-card p {
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .tip-fact {
+    margin-top: 5px;
+    padding-top: 5px;
+    font-size: 10px;
+    gap: 5px;
+  }
+  .labels .annotation.bank-label .callout {
+    font-size: 9.5px;
+  }
+  .bank-label svg {
+    display: none;
+  }
+  #layer-alone {
+    font-size: 11px;
+    gap: 6px;
+    min-height: 31px;
+    padding: 0 8px;
+  }
+}
